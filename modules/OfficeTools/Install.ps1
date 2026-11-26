@@ -171,6 +171,128 @@ function Get-DownloadURL {
     return "$baseUrl/$langCode/$productID.img"
 }
 
+function Get-OfficeImageInfo([System.Net.Http.HttpClient]$Client, [string]$Url) {
+    $rq = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Get), $Url
+    $rq.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue 0, 0
+    $resp = $Client.SendAsync($rq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+    try {
+        $resp.EnsureSuccessStatusCode() | Out-Null
+        $total = 0
+        if ($resp.Content.Headers.ContentRange -and $resp.Content.Headers.ContentRange.Length) { $total = [long]$resp.Content.Headers.ContentRange.Length }
+        elseif ($resp.Content.Headers.ContentLength) { $total = [long]$resp.Content.Headers.ContentLength }
+        $etag = if ($resp.Headers.ETag) { $resp.Headers.ETag.Tag } else { "" }
+        return @{ Total = $total; ETag = $etag; Range = ([int]$resp.StatusCode -eq 206) }
+    }
+    finally { $resp.Dispose() }
+}
+
+function Save-OfficeImage([string]$Url, [string]$Path) {
+    $part = "$Path.part"
+    $tagFile = "$Path.etag"
+    New-Item -ItemType Directory -Path (Split-Path $Path -Parent) -Force | Out-Null
+    foreach ($p in $Path, $part) {
+        if (Test-Path -LiteralPath $p) { try { Dismount-DiskImage -ImagePath $p -ErrorAction Stop | Out-Null } catch { } }
+    }
+
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+    $client = New-Object System.Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromMinutes(2)
+    $client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+    $client.DefaultRequestHeaders.Add("Accept", "*/*")
+    $fileStream = $null
+    try {
+        $info = Get-OfficeImageInfo $client $Url
+        $total = $info.Total
+
+        if (Test-Path -LiteralPath $Path) {
+            if ($total -gt 0 -and (Get-Item -LiteralPath $Path).Length -eq $total) {
+                Write-Host "✔ Đã có sẵn file tải lần trước, bỏ qua bước tải." -ForegroundColor Green
+                return $true
+            }
+            Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+        }
+
+        $oldTag = if (Test-Path -LiteralPath $tagFile) { (Get-Content -LiteralPath $tagFile -Raw).Trim() } else { "" }
+        if ((Test-Path -LiteralPath $part) -and (-not $info.Range -or -not $info.ETag -or $oldTag -ne $info.ETag)) {
+            Remove-Item -LiteralPath $part -Force -ErrorAction Stop
+        }
+        Set-Content -LiteralPath $tagFile -Value $info.ETag -Encoding ASCII
+
+        $fileStream = New-Object System.IO.FileStream $part, ([System.IO.FileMode]::OpenOrCreate), ([System.IO.FileAccess]::Write), ([System.IO.FileShare]::Read)
+        $pos = $fileStream.Length
+        if ($total -gt 0 -and $pos -gt $total) { $fileStream.SetLength(0); $pos = 0 }
+        if ($pos -gt 0) { Write-Host "→ Tải tiếp từ lần trước (đã có $(Format-OfficeSize $pos))" -ForegroundColor Gray }
+
+        $buffer = New-Object byte[] 81920
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $lastUpdate = 0.0
+        $lastPos = $pos
+        $speed = 0.0
+        $tick = 0
+        $fails = 0
+        while ($total -eq 0 -or $pos -lt $total) {
+            $response = $null; $stream = $null
+            try {
+                $rq = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Get), $Url
+                if ($pos -gt 0) { $rq.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue $pos, $null }
+                $response = $client.SendAsync($rq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+                $response.EnsureSuccessStatusCode() | Out-Null
+                if ($pos -gt 0 -and [int]$response.StatusCode -ne 206) { $pos = 0; $lastPos = 0 }
+                $fileStream.SetLength($pos)
+                $fileStream.Position = $pos
+                $stream = $response.Content.ReadAsStreamAsync().Result
+                try { $stream.ReadTimeout = 30000 } catch { }
+                while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $fileStream.Write($buffer, 0, $read)
+                    $pos += $read
+                    $fails = 0
+                    $elapsed = $sw.Elapsed.TotalSeconds
+                    if ($elapsed - $lastUpdate -ge 1) {
+                        $current = ($pos - $lastPos) / ($elapsed - $lastUpdate)
+                        $speed = if ($speed -eq 0) { $current } else { $speed * 0.7 + $current * 0.3 }
+                        $lastUpdate = $elapsed
+                        $lastPos = $pos
+                        $tick++
+                        Show-OfficeProgress $pos $total $elapsed $speed $tick
+                    }
+                }
+                $fileStream.Flush()
+                if ($total -eq 0) { break }
+                if ($pos -lt $total) { throw "Kết nối bị ngắt ở $(Format-OfficeSize $pos)" }
+            }
+            catch {
+                $fileStream.Flush()
+                $fails++
+                if ($fails -gt 5) { throw }
+                Write-Host ""
+                Write-Host "⚠ Mất kết nối, thử tải tiếp lần $fails/5 sau 5 giây..." -ForegroundColor Yellow
+                Start-Sleep -Seconds 5
+            }
+            finally {
+                if ($stream) { $stream.Dispose() }
+                if ($response) { $response.Dispose() }
+            }
+        }
+        $fileStream.Close()
+        $fileStream = $null
+        Write-Host ""
+        Move-Item -LiteralPath $part -Destination $Path -Force
+        Remove-Item -LiteralPath $tagFile -Force -ErrorAction SilentlyContinue
+        Write-Host "✔ TẢI HOÀN TẤT!" -ForegroundColor Green
+        Write-Host "→ $(Split-Path $Path -Leaf) ($(Format-OfficeSize (Get-Item -LiteralPath $Path).Length))" -ForegroundColor Gray
+        return $true
+    }
+    catch {
+        Write-Host "`n❌ LỖI TẢI FILE: $($_.Exception.GetBaseException().Message)" -ForegroundColor Red
+        if (Test-Path -LiteralPath $part) { Write-Host "→ Phần đã tải được giữ lại, chạy lại sẽ tải tiếp." -ForegroundColor Gray }
+        return $false
+    }
+    finally {
+        if ($fileStream) { $fileStream.Dispose() }
+        $client.Dispose()
+    }
+}
+
 function Create-DesktopShortcuts {
     $desktop = [Environment]::GetFolderPath("Desktop")
     $shell = New-Object -ComObject WScript.Shell
@@ -206,6 +328,109 @@ function Get-SystemArchitecture {
     return "UNKNOWN"
 }
 
+function Get-OdtSetup([string]$WorkDir) {
+    $setupExe = Join-Path $WorkDir "setup.exe"
+    if ((Test-Path -LiteralPath $setupExe) -and (Get-AuthenticodeSignature -FilePath $setupExe).Status -eq 'Valid') { return $setupExe }
+
+    $odtUrl = "https://download.microsoft.com/download/6c1eeb25-cf8b-41d9-8d0d-cc1dbc032140/officedeploymenttool_20527-20150.exe"
+    try {
+        $page = (Invoke-WebRequest -Uri "https://www.microsoft.com/en-us/download/details.aspx?id=49117" -UseBasicParsing -TimeoutSec 20).Content
+        $m = [regex]::Match($page, 'https://download\.microsoft\.com/download/[^"\\]+officedeploymenttool[^"\\]+\.exe')
+        if ($m.Success) { $odtUrl = $m.Value }
+    } catch { }
+
+    $odtExe = Join-Path $WorkDir "ODT.exe"
+    Invoke-WebRequest -Uri $odtUrl -OutFile $odtExe -UseBasicParsing
+    $sig = Get-AuthenticodeSignature -FilePath $odtExe
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        Remove-Item $odtExe -Force -ErrorAction SilentlyContinue
+        throw "Công cụ ODT tải về không có chữ ký hợp lệ của Microsoft"
+    }
+    Start-Process -FilePath $odtExe -ArgumentList "/quiet /extract:`"$WorkDir`"" -Wait
+    Remove-Item $odtExe -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $setupExe)) { throw "Không giải nén được công cụ ODT" }
+    return $setupExe
+}
+
+function New-OdtConfig([string]$Path, [string]$ProductID, [string]$Language, [string]$SourceDir) {
+    $xml = @"
+<Configuration>
+  <Add OfficeClientEdition="ARM64" Channel="Current" SourcePath="$SourceDir">
+    <Product ID="$ProductID">
+      <Language ID="$Language" />
+    </Product>
+  </Add>
+  <Display Level="None" AcceptEULA="TRUE" />
+</Configuration>
+"@
+    Set-Content -Path $Path -Value $xml -Encoding UTF8
+}
+
+function Get-OdtDeliveryBytes([switch]$Baseline) {
+    $map = @{}
+    try {
+        foreach ($d in Get-DeliveryOptimizationStatus -ErrorAction Stop) {
+            if ($d.FileId -and $d.SourceURL -match 'cdn\.office\.net|officecdn') { $map[$d.FileId] = if ($Baseline -and $d.Status -eq 'Downloading') { 0.0 } else { [double]$d.TotalBytesDownloaded } }
+        }
+    } catch { return $null }
+    return $map
+}
+
+function Test-OdtBusy([string]$WorkDir) {
+    if (Get-Process -Name setup -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($WorkDir, [StringComparison]::OrdinalIgnoreCase) }) { return $true }
+    try { if (Get-DeliveryOptimizationStatus -ErrorAction Stop | Where-Object { $_.SourceURL -match 'cdn\.office\.net|officecdn' -and $_.Status -eq 'Downloading' }) { return $true } } catch { }
+    return $false
+}
+
+function Watch-OdtProgress([string]$SourceDir, [double]$EstimateBytes, [scriptblock]$While) {
+    $base = [double]((Get-ChildItem $SourceDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+    $doBase = Get-OdtDeliveryBytes -Baseline
+    $start = Get-Date
+    $last = $base
+    $lastTime = $start
+    $speed = 0.0
+    $tick = 0
+    while (& $While) {
+        Start-Sleep -Milliseconds 1000
+        $tick++
+        $now = Get-Date
+        $current = $base
+        $doNow = if ($null -ne $doBase) { Get-OdtDeliveryBytes } else { $null }
+        $delta = 0.0
+        if ($doNow) {
+            foreach ($id in $doNow.Keys) {
+                $d = $doNow[$id] - $(if ($doBase.ContainsKey($id)) { $doBase[$id] } else { 0 })
+                if ($d -gt 0) { $delta += $d }
+            }
+        }
+        if ($delta -gt 0) { $current = $base + $delta }
+        else { $current = [double]((Get-ChildItem $SourceDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum) }
+        $interval = ($now - $lastTime).TotalSeconds
+        if ($tick -gt 1 -and $interval -gt 0 -and $current -ge $last) {
+            $rate = ($current - $last) / $interval
+            $speed = if ($speed -eq 0) { $rate } else { $speed * 0.7 + $rate * 0.3 }
+        }
+        $last = $current
+        $lastTime = $now
+        Show-OfficeProgress $current $EstimateBytes ($now - $start).TotalSeconds $speed $tick
+    }
+    Write-Host ""
+}
+
+function Wait-OdtIdle([string]$WorkDir, [string]$SourceDir, [double]$EstimateBytes) {
+    if (-not (Test-OdtBusy $WorkDir)) { return }
+    Write-Host "→ Lần tải trước vẫn đang chạy ngầm, chờ hoàn tất..." -ForegroundColor Gray
+    $deadline = (Get-Date).AddHours(2)
+    Watch-OdtProgress $SourceDir $EstimateBytes { (Test-OdtBusy $WorkDir) -and (Get-Date) -lt $deadline }
+    Start-Sleep -Seconds 3
+}
+
+function Invoke-OdtDownload([string]$SetupExe, [string]$ConfigXml, [string]$SourceDir, [double]$EstimateBytes) {
+    $proc = Start-Process -FilePath $SetupExe -ArgumentList "/download `"$ConfigXml`"" -PassThru -WindowStyle Hidden
+    Watch-OdtProgress $SourceDir $EstimateBytes { -not $proc.HasExited }
+    $proc.WaitForExit()
+    return $proc.ExitCode
+}
 function Install-OfficeWithODT {
     param(
         [string]$ProductID,
@@ -213,102 +438,59 @@ function Install-OfficeWithODT {
     )
 
     $workDir = Join-Path $global:tempDir "ODT"
-    if (Test-Path $workDir) {
+    $sourceDir = Join-Path $workDir "Source"
+    $marker = Join-Path $workDir "product.txt"
+    $key = "$ProductID|$Language"
+    if ((Test-Path $workDir) -and -not ((Test-Path $marker) -and (Get-Content $marker -Raw).Trim() -eq $key)) {
         Remove-Item -Recurse -Force $workDir -ErrorAction SilentlyContinue
     }
-    New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $sourceDir -Force | Out-Null
+    Set-Content -Path $marker -Value $key -Encoding ASCII
 
+    $ok = $false
     try {
-        $odtUrl = "https://download.microsoft.com/download/2/7/A/27AF1BE6-DD20-4CB4-B154-EBAB8A7D4A7E/officedeploymenttool_13407-20325.exe"
-        $odtExe = Join-Path $workDir "ODT.exe"
         Write-Host "⏳ Đang chuẩn bị công cụ cài đặt..." -ForegroundColor Cyan
-        Invoke-WebRequest -Uri $odtUrl -OutFile $odtExe -UseBasicParsing
+        $setupExe = Get-OdtSetup $workDir
+        $config = Join-Path $workDir "config.xml"
+        New-OdtConfig $config $ProductID $Language $sourceDir
 
-        Start-Process -FilePath $odtExe -ArgumentList "/quiet /extract:`"$workDir`"" -Wait
-        Remove-Item $odtExe -Force
-
-        $setupExe = Join-Path $workDir "setup.exe"
-
-        $xmlDownload = @"
-<Configuration>
-  <Add OfficeClientEdition="ARM64" Channel="Current">
-    <Product ID="$ProductID">
-      <Language ID="$Language" />
-    </Product>
-  </Add>
-  <Display Level="None" AcceptEULA="TRUE" />
-</Configuration>
-"@
-        $configDownload = Join-Path $workDir "download.xml"
-        Set-Content -Path $configDownload -Value $xmlDownload -Encoding UTF8
-
-        $sourceDir = Join-Path $workDir "Source"
-        New-Item -ItemType Directory -Path $sourceDir -Force | Out-Null
-
-        Write-Host "`n⏳ Đang tải gói Office ARM64 (khoảng 2.5 GB)..." -ForegroundColor Cyan
-        Push-Location $sourceDir
-        $proc = Start-Process -FilePath $setupExe -ArgumentList "/download `"$configDownload`"" -PassThru -WindowStyle Hidden
-        Pop-Location
-
-        $totalBytes = 2500MB
-        $start = Get-Date
-        $lastSize = 0.0
-        $lastTime = $start
-        $speed = 0.0
-        $tick = 0
-
-        while (-not $proc.HasExited) {
-            Start-Sleep -Milliseconds 1000
-            $tick++
-            $now = Get-Date
-            $currentSize = [double]((Get-ChildItem $sourceDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
-            $interval = ($now - $lastTime).TotalSeconds
-            if ($interval -gt 0 -and $currentSize -ge $lastSize) {
-                $current = ($currentSize - $lastSize) / $interval
-                $speed = if ($speed -eq 0) { $current } else { $speed * 0.7 + $current * 0.3 }
+        $resumed = [double]((Get-ChildItem $sourceDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+        if ($resumed -gt 0) { Write-Host "→ Tải tiếp từ lần trước (đã có $(Format-OfficeSize $resumed))" -ForegroundColor Gray }
+        Write-Host "`n⏳ Đang tải gói Office ARM64 (khoảng 3.6 GB)..." -ForegroundColor Cyan
+        $estimate = 3.6GB
+        Wait-OdtIdle $workDir $sourceDir $estimate
+        $code = 1
+        for ($try = 1; $try -le 3; $try++) {
+            $code = Invoke-OdtDownload $setupExe $config $sourceDir $estimate
+            if ($code -eq 0) { break }
+            if ($try -lt 3) {
+                Write-Host "⚠ Tải bị gián đoạn (mã: $code), thử lại lần $($try + 1)..." -ForegroundColor Yellow
+                Start-Sleep -Seconds 5
+                Wait-OdtIdle $workDir $sourceDir $estimate
             }
-            $lastSize = $currentSize
-            $lastTime = $now
-            Show-OfficeProgress $currentSize $totalBytes ($now - $start).TotalSeconds $speed $tick
         }
-        $proc.WaitForExit()
-        Write-Host ""
-        if ($proc.ExitCode -ne 0) {
-            throw "Lỗi khi tải gói Office (mã: $($proc.ExitCode))"
-        }
-        $finalSize = [math]::Round((Get-ChildItem $sourceDir -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB, 2)
-        Write-Host "✔ Đã tải xong $finalSize MB" -ForegroundColor Green
+        if ($code -ne 0) { throw "Lỗi khi tải gói Office (mã: $code). Chạy lại sẽ tải tiếp phần còn thiếu." }
+        $finalSize = [double]((Get-ChildItem $sourceDir -Recurse -File | Measure-Object -Property Length -Sum).Sum)
+        Write-Host "✔ Đã tải xong $(Format-OfficeSize $finalSize)" -ForegroundColor Green
 
         Write-Host "`n⏳ Đang cài đặt Office (từ source đã tải)..." -ForegroundColor Cyan
-        $xmlInstall = @"
-<Configuration>
-  <Add OfficeClientEdition="ARM64" Channel="Current" SourcePath="$sourceDir">
-    <Product ID="$ProductID">
-      <Language ID="$Language" />
-    </Product>
-  </Add>
-  <Display Level="None" AcceptEULA="TRUE" />
-</Configuration>
-"@
-        $configInstall = Join-Path $workDir "install.xml"
-        Set-Content -Path $configInstall -Value $xmlInstall -Encoding UTF8
-
-        $proc = Start-Process -FilePath $setupExe -ArgumentList "/configure `"$configInstall`"" -Wait -PassThru
+        $proc = Start-Process -FilePath $setupExe -ArgumentList "/configure `"$config`"" -Wait -PassThru
         if ($proc.ExitCode -ne 0) {
             throw "Lỗi khi cài đặt Office (mã: $($proc.ExitCode))"
         }
         Write-Host "✔ Cài đặt hoàn tất!" -ForegroundColor Green
+        $ok = $true
     }
     catch {
         Write-Host "❌ LỖI: $_" -ForegroundColor Red
-        Read-Host "Nhấn Enter để quay lại"
     }
     finally {
-        if (Test-Path $workDir) {
+        if ($ok -and (Test-Path $workDir)) {
             Remove-Item -Recurse -Force $workDir -ErrorAction SilentlyContinue
             Write-Host "✔ Đã xóa file tạm" -ForegroundColor Gray
         }
     }
+    return $ok
 }
 
 function Install-Office {
@@ -351,9 +533,10 @@ function Install-Office {
             $arch = Get-SystemArchitecture
             if ($arch -eq "ARM64") {
                 Write-Host "`n🔍 Phát hiện kiến trúc ARM64 – Sử dụng ODT để tải và cài." -ForegroundColor Cyan
-                Install-OfficeWithODT -ProductID $productID -Language $language
-                Create-DesktopShortcuts
-                Write-Host "`n✔ CÀI ĐẶT HOÀN TẤT!" -ForegroundColor Green
+                if (Install-OfficeWithODT -ProductID $productID -Language $language) {
+                    Create-DesktopShortcuts
+                    Write-Host "`n✔ CÀI ĐẶT HOÀN TẤT!" -ForegroundColor Green
+                }
                 Read-Host "`nNhấn Enter để quay lại menu Office Tools"
                 return
             }
@@ -366,75 +549,9 @@ function Install-Office {
 
             Clear-Host
             Show-Step "ĐANG TẢI FILE CÀI ĐẶT (4~6GB)"
-            if (Test-Path -LiteralPath $imgFile) {
-                try { Dismount-DiskImage -ImagePath $imgFile -ErrorAction Stop | Out-Null } catch { }
-                try { Remove-Item -LiteralPath $imgFile -Force -ErrorAction Stop }
-                catch {
-                    Write-Host "`n❌ File cũ $imgFile đang bị chương trình khác giữ." -ForegroundColor Red
-                    Write-Host "→ Hãy đóng cửa sổ KATK Tools cũ / tháo ổ đĩa ảo Office trong This PC, hoặc khởi động lại máy rồi thử lại." -ForegroundColor Yellow
-                    Read-Host "Nhấn Enter để quay lại"
-                    return
-                }
-            }
-            $httpClient = $null; $response = $null; $stream = $null; $fileStream = $null
-            try {
-                [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
-                $httpClient = New-Object System.Net.Http.HttpClient
-                $httpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                $httpClient.DefaultRequestHeaders.Add("Accept", "*/*")
-                $response = $httpClient.GetAsync($downloadUrl, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
-                $response.EnsureSuccessStatusCode() | Out-Null
-                $totalBytes = $response.Content.Headers.ContentLength
-                if (-not $totalBytes) { $totalBytes = 0 }
-
-                $buffer = New-Object byte[] 81920
-                $stream = $response.Content.ReadAsStreamAsync().Result
-                $fileStream = [System.IO.File]::Create($imgFile)
-                $totalRead = 0
-                $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                $lastUpdate = 0.0
-                $lastRead = 0
-                $speed = 0.0
-                $tick = 0
-                do {
-                    $read = $stream.Read($buffer, 0, $buffer.Length)
-                    if ($read -eq 0) { break }
-                    $fileStream.Write($buffer, 0, $read)
-                    $totalRead += $read
-                    $elapsed = $sw.Elapsed.TotalSeconds
-                    if ($elapsed - $lastUpdate -ge 1) {
-                        $current = ($totalRead - $lastRead) / ($elapsed - $lastUpdate)
-                        $speed = if ($speed -eq 0) { $current } else { $speed * 0.7 + $current * 0.3 }
-                        $lastUpdate = $elapsed
-                        $lastRead = $totalRead
-                        $tick++
-                        Show-OfficeProgress $totalRead $totalBytes $elapsed $speed $tick
-                    }
-                } while ($true)
-                $fileStream.Close()
-                $fileStream = $null
-                Write-Host ""
-                Write-Host "✔ TẢI HOÀN TẤT!" -ForegroundColor Green
-                if (Test-Path $imgFile) {
-                    $fileName = Split-Path $imgFile -Leaf
-                    $fileSize = [math]::Round((Get-Item $imgFile).Length / 1MB, 2)
-                    Write-Host "→ $fileName ($fileSize MB)" -ForegroundColor Gray
-                } else {
-                    throw "File không tồn tại sau khi tải"
-                }
-            }
-            catch {
-                if ($fileStream) { $fileStream.Dispose(); $fileStream = $null }
-                Write-Host "`n❌ LỖI TẢI FILE: $_" -ForegroundColor Red
-                try { Remove-Item $imgFile -Force -ErrorAction SilentlyContinue } catch { }
+            if (-not (Save-OfficeImage $downloadUrl $imgFile)) {
                 Read-Host "Nhấn Enter để quay lại"
                 return
-            }
-            finally {
-                if ($fileStream) { $fileStream.Dispose() }
-                if ($stream) { $stream.Dispose() }
-                if ($response) { $response.Dispose() }
-                if ($httpClient) { $httpClient.Dispose() }
             }
 
             Show-Step "ĐANG MOUNT FILE CÀI ĐẶT"
