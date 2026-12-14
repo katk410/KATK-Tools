@@ -22,21 +22,21 @@ if (Test-Path $tempDir) {
 $softwareList = @(
     @{Name = "Google Chrome"; URL = "https://dl.google.com/tag/s/appguid%3D%7B8A69D345-D564-463C-AFF1-A69D9E530F96%7D%26iid%3D%7B960E1864-5062-01F2-96D9-DEBC3B1E15A2%7D%26lang%3Dvi%26browser%3D4%26usagestats%3D1%26appname%3DGoogle%2520Chrome%26needsadmin%3Dprefers%26ap%3D-arch_x64-statsdef_1%26installdataindex%3Dempty/update2/installers/ChromeSetup.exe"; Type = "exe"},
     @{Name = "CocCoc"; URL = "https://files1.coccoc.com/browser/coccoc_vi_machine.exe"; Type = "exe"},
-    @{Name = "WinRAR"; URL = "https://www.win-rar.com/fileadmin/winrar-versions/winrar-x64-713vn.exe"; Type = "exe"},
-    @{Name = "Zalo"; URL = "https://res-download-pc-te-vnso-ne-2.zadn.vn/win/ZaloSetup-26.6.20.exe"; Type = "exe"},
-    @{Name = "UltraViewer"; URL = "https://dl2.ultraviewer.net/UltraViewer_setup_6.6_vi.exe"; Type = "exe"},
+    @{Name = "WinRAR"; URL = "https://www.win-rar.com/fileadmin/winrar-versions/winrar-x64-723vn.exe"; Type = "exe"},
+    @{Name = "Zalo"; URL = "https://res-download-pc-te-vnso-ne-2.zadn.vn/win/ZaloSetup-26.11.12.exe"; Type = "exe"},
+    @{Name = "UltraViewer"; URL = "https://dl2.ultraviewer.net/UltraViewer_setup_6.6.133_vi.exe"; Type = "exe"},
     @{Name = "Unikey"; URL = "https://www.unikey.org/assets/release/unikey46RC2-230919-win64.zip"; Type = "zip"},
-    @{Name = "K-Lite Codec Pack"; URL = "https://files2.codecguide.com/K-Lite_Codec_Pack_1982_Standard.exe"; Type = "exe"},
-    @{Name = "DeskIn"; URL = "https://dl.deskin.io/windows/DeskIn_Setup_v3.3.2.3_x64.exe"; Type = "exe"},
+    @{Name = "K-Lite Codec Pack"; URL = "https://files2.codecguide.com/K-Lite_Codec_Pack_2020_Standard.exe"; Type = "exe"},
+    @{Name = "DeskIn"; URL = "https://dl.deskin.io/windows/DeskIn_Setup_v3.3.5.3_x64.exe"; Type = "exe"},
     @{Name = "EVKey"; URL = "https://github.com/lamquangminh/EVKey/releases/latest/download/EVKey.zip"; Type ="zip"},
     @{Name = "TeamView"; URL = "https://dl.teamviewer.com/download/version_15x/TeamViewer_Setup_x64.exe?_gl=1*1ig1cir*_gcl_au*MTIwMjQ5NzkxNC4xNzMxNjY0MTUz*_ga*OTQ0NzMxNTUwLjE3MTg1MjQ3NjM.*_ga_2HQ69V81Q2*MTczMTY2NDE1Mi4xLjEuMTczMTY2NDI1Mi41MS4wLjY5NTk5Njc0OQ..&ref=https%3A%2F%2Fwww.teamviewer.com%2Fvi%2Fdownload%2Fwindows%2F"; Type = "exe"},
     @{Name = "Zoom"; URL = "https://cdn.zoom.us/prod/6.6.11.23272/ZoomInstaller.exe"; Type = "exe"},
     @{Name = "Webex"; URL = "https://binaries.webex.com/WebexTeamsDesktop-Windows-Web-Installer/Webex.exe"; Type = "exe"},
-    @{Name = "Discord"; URL = "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9219/DiscordSetup.exe"; Type = "exe"},
+    @{Name = "Discord"; URL = "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9273/DiscordSetup.exe"; Type = "exe"},
     @{Name = "EsetNod32"; URL = "https://download.eset.com/com/eset/tools/installers/live_eav/latest/eset_nod32_antivirus_live_installer.exe"; Type = "exe"},
-    @{Name = "LibreOffice"; URL = "https://download.documentfoundation.org/libreoffice/stable/26.8.1/win/x86_64/LibreOffice_26.8.1_Win_x86-64.msi"; Type = "msi"},
-    @{Name = "7Zip"; URL = "https://www.7-zip.org/a/7z2605-x64.exe"; Type ="exe"},
-    @{Name = "Rufus"; URL = "https://github.com/pbatard/rufus/releases/download/v4.15/rufus-4.15p.exe"; Type = "exe"}
+    @{Name = "LibreOffice"; URL = "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi"; Type = "msi"},
+    @{Name = "7Zip"; URL = "https://www.7-zip.org/a/7z2606-x64.exe"; Type ="exe"},
+    @{Name = "Rufus"; URL = "https://github.com/pbatard/rufus/releases/download/v4.16/rufus-4.16p.exe"; Type = "exe"}
 )
 
 $packageBasic = @(1, 2, 3, 4, 5, 6, 7, 8)
