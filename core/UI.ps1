@@ -170,3 +170,257 @@ function global:Start-KATKElevated {
         if ((Read-Host "Enter = hỏi lại, 0 = thoát") -eq '0') { return $false }
     }
 }
+
+# ============================================================================
+# Nhật ký + Gửi báo lỗi (lượt 783)
+# - Nhật ký: C:\KATK-Tools\Logs. Start-Transcript ghi lại mọi chữ hiện trên màn hình; su-kien.log ghi lỗi của từng công cụ.
+# - C:\KATK-Tools (kể cả nhật ký) tự xoá ở lần khởi động lại tới (tác vụ KATK_Cleanup, dùng chung với các công cụ khác).
+# - Gửi báo lỗi: nén nhật ký (đã che tên máy, tên người dùng, khoá Windows, mã kết nối máy in) + thông tin máy,
+#   gửi lên máy chủ báo lỗi chung của KATK (https://baoloi.katk.io.vn, X-App: kt). Máy chủ trả mã BL-xxxxx.
+# ============================================================================
+$global:KATK_Dir = 'C:\KATK-Tools'
+$global:KATK_LogDir = 'C:\KATK-Tools\Logs'
+
+function global:Register-KATKCleanup {
+    try {
+        $svc = New-Object -ComObject Schedule.Service
+        $svc.Connect()
+        $folder = $svc.GetFolder('\')
+        $have = $null
+        try { $have = $folder.GetTask('KATK_Cleanup') } catch { }
+        if ($have) { return }
+        $xml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>KATK Tools: xoa thu muc tam C:\KATK-Tools khi khoi dong lai</Description></RegistrationInfo>
+  <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT10M</ExecutionTimeLimit></Settings>
+  <Actions Context="Author"><Exec><Command>cmd.exe</Command><Arguments>/c rmdir /s /q "C:\KATK-Tools"</Arguments></Exec></Actions>
+</Task>
+"@
+        # 6 = tạo hoặc cập nhật, 5 = tài khoản dịch vụ (SYSTEM)
+        [void]$folder.RegisterTask('KATK_Cleanup', $xml, 6, 'SYSTEM', $null, 5)
+    } catch { }
+}
+
+function global:Write-KATKLog([string]$Text) {
+    try {
+        if (-not (Test-Path $global:KATK_LogDir)) { New-Item -ItemType Directory -Force $global:KATK_LogDir | Out-Null }
+        Add-Content -LiteralPath (Join-Path $global:KATK_LogDir 'su-kien.log') -Encoding UTF8 -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "  [$PID] " + $Text)
+    } catch { }
+}
+
+function global:Start-KATKLog {
+    if ($global:KATK_LogFile) { return }
+    try {
+        if (-not (Test-Path $global:KATK_LogDir)) { New-Item -ItemType Directory -Force $global:KATK_LogDir -ErrorAction Stop | Out-Null }
+        Register-KATKCleanup
+        $f = Join-Path $global:KATK_LogDir ('KATK-Tools_' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '_' + $PID + '.log')
+        Start-Transcript -Path $f -Append -ErrorAction Stop | Out-Null
+        $global:KATK_LogFile = $f
+        Write-KATKLog ('Mở KATK Tools ' + "$global:KATK_Version" + ', nhánh ' + "$global:KATK_Branch" + ', ' + (Split-Path -Leaf $f))
+    } catch { $global:KATK_LogFile = $null }
+}
+
+function global:Get-KATKDeviceId {
+    # Mã thiết bị không lộ tên máy: KT + 6 ký tự đầu SHA1("KATK|tên máy")
+    $sha = [Security.Cryptography.SHA1]::Create()
+    $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('KATK|' + $env:COMPUTERNAME))
+    return 'KT' + (-join ($h[0..2] | ForEach-Object { $_.ToString('X2') }))
+}
+
+function global:Protect-KATKText([string]$Text) {
+    # Che thông tin riêng trước khi gửi
+    if (-not $Text) { return $Text }
+    $t = [regex]::Replace($Text, '(?<![A-Z0-9])(?:[A-Z0-9]{5}-){4}([A-Z0-9]{5})(?![A-Z0-9])', 'XXXXX-XXXXX-XXXXX-XXXXX-$1')
+    $t = [regex]::Replace($t, '(?im)^(Username|RunAs User|Machine|Host Application):.*$', '$1: (đã ẩn)')
+    $t = [regex]::Replace($t, '(?i)(\\Users\\)[^\\\r\n"'']+', '$1<user>')
+    # Tên máy: che mọi chỗ (trừ tên trùng chữ thường gặp như KATK). Tên người dùng: chỉ che dạng "máy\tên" (đường dẫn đã che ở trên),
+    # vì tên ngắn như "KATK" / "Admin" mà che mọi chỗ sẽ phá cả nhật ký.
+    foreach ($dom in @($env:USERDOMAIN, $env:COMPUTERNAME) | Where-Object { $_ } | Select-Object -Unique) {
+        if ("$env:USERNAME") { $t = [regex]::Replace($t, '(?i)' + [regex]::Escape($dom) + '\\' + [regex]::Escape($env:USERNAME) + '(?![\w])', '<may>\<user>') }
+    }
+    $pc = "$env:COMPUTERNAME"
+    if ($pc.Length -ge 4 -and $pc -notmatch '^(?i)(KATK|ADMIN|USER|PC|WINDOWS)$') {
+        $t = [regex]::Replace($t, '(?i)(?<![\w-])' + [regex]::Escape($pc) + '(?![\w-])', '<may>')
+    }
+    # Mã kết nối máy in: che chữ số trên dòng có hỏi/hiện mã và dòng ngay sau (chỗ người dùng gõ)
+    $lines = $t -split "`n"; $mask = $false
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $hit = $lines[$i] -match '(?i)mã kết nối|mã mới \('
+        if ($hit -or $mask) { $lines[$i] = [regex]::Replace($lines[$i], '(?<![\d-])\d{4,12}(?![\d-])', '****') }
+        $mask = $hit
+    }
+    return ($lines -join "`n")
+}
+
+function global:Read-KATKTail([string]$Path, [int]$MaxBytes) {
+    # Đọc phần CUỐI tệp (đọc được cả khi tệp đang được ghi)
+    try {
+        $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+            $take = [Math]::Min($fs.Length, [long]$MaxBytes)
+            if ($fs.Length -gt $take) { [void]$fs.Seek($fs.Length - $take, [IO.SeekOrigin]::Begin) }
+            $buf = New-Object byte[] $take; $read = 0
+            while ($read -lt $take) { $n = $fs.Read($buf, $read, $take - $read); if ($n -le 0) { break }; $read += $n }
+        } finally { $fs.Dispose() }
+        $enc = if ($buf.Length -ge 2 -and $buf[0] -eq 0xFF -and $buf[1] -eq 0xFE) { [Text.Encoding]::Unicode } else { [Text.Encoding]::UTF8 }
+        return $enc.GetString($buf, 0, $read)
+    } catch { return $null }
+}
+
+function global:Get-KATKSystemInfo {
+    $o = New-Object Collections.Generic.List[string]
+    $o.Add("KATK Tools $global:KATK_Version | nhánh $global:KATK_Branch")
+    $o.Add("Windows: " + [Environment]::OSVersion.VersionString)
+    $wmi = @(
+        @('Win32_OperatingSystem', 'Caption,Version,BuildNumber,OSArchitecture,MUILanguages'),
+        @('Win32_ComputerSystem', 'Manufacturer,Model,SystemType,TotalPhysicalMemory'),
+        @('Win32_BaseBoard', 'Manufacturer,Product'),
+        @('Win32_Processor', 'Name'),
+        @('Win32_BIOS', 'SMBIOSBIOSVersion,ReleaseDate')
+    )
+    foreach ($w in $wmi) {
+        try {
+            foreach ($x in @(Get-CimInstance $w[0] -ErrorAction Stop)) {
+                $o.Add($w[0] + ': ' + (($w[1] -split ',' | ForEach-Object { $v = $x.$_; if ($v -is [DateTime]) { $v = $v.ToString('yyyyMMdd') }; $_ + '=' + (@($v) -join ' ') }) -join ' | '))
+            }
+        } catch { $o.Add($w[0] + ': (không đọc được)') }
+    }
+    try { $u = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop; $o.Add("Bản Windows: $($u.EditionID) $($u.DisplayVersion) build $($u.CurrentBuild).$($u.UBR)") } catch { }
+    $o.Add("PowerShell: $($PSVersionTable.PSVersion) | quyền Admin: $(Test-KATKAdmin) | Windows Terminal: $([bool]$env:WT_SESSION)")
+    try { $mp = Get-MpComputerStatus -ErrorAction Stop; $o.Add("Defender: quét thời gian thực=$($mp.RealTimeProtectionEnabled) | Tamper=$($mp.IsTamperProtected) | SAC=$($mp.SmartAppControlState)") } catch { }
+    try { $o.Add("Smart App Control (registry): " + (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction Stop).VerifiedAndReputablePolicyState) } catch { }
+    try { foreach ($d in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop)) { $o.Add(("Ổ {0} {1}: trống {2:N1} / {3:N1} GB" -f $d.DeviceID, $d.FileSystem, ($d.FreeSpace / 1GB), ($d.Size / 1GB))) } } catch { }
+    try { $o.Add("Mạng: " + ((@(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up' | ForEach-Object { $_.InterfaceDescription + ' (' + $_.LinkSpeed + ')' })) -join '; ')) } catch { }
+    return ($o -join "`r`n")
+}
+
+function global:New-KATKBugZip([string]$Desc, [int]$MaxEach = 3MB) {
+    Add-Type -AssemblyName System.IO.Compression
+    $ms = New-Object IO.MemoryStream
+    $zip = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Create, $true)
+    $utf8 = New-Object Text.UTF8Encoding($true)
+    $add = {
+        param($name, $text)
+        $e = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+        $b = $utf8.GetBytes((Protect-KATKText $text))
+        $s = $e.Open(); try { $s.Write($utf8.GetPreamble(), 0, 3); $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
+    }
+    & $add 'mo-ta.txt' ("Mô tả của người dùng:`r`n" + $(if ($Desc) { $Desc } else { '(không ghi)' }) + "`r`n`r`nGửi lúc: " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
+    & $add 'he-thong.txt' (Get-KATKSystemInfo)
+    $errs = New-Object Text.StringBuilder
+    foreach ($e in @($global:Error | Select-Object -First 60)) {
+        try {
+            [void]$errs.AppendLine('• ' + "$($e.Exception.Message)".Trim())
+            if ($e.InvocationInfo -and $e.InvocationInfo.PositionMessage) { [void]$errs.AppendLine(($e.InvocationInfo.PositionMessage -split "`n" | Select-Object -First 2) -join "`n") }
+            if ($e.ScriptStackTrace) { [void]$errs.AppendLine(($e.ScriptStackTrace -split "`n" | Select-Object -First 4) -join "`n") }
+            [void]$errs.AppendLine()
+        } catch { }
+    }
+    & $add 'loi-powershell.txt' ("60 lỗi PowerShell gần nhất (mới nhất trước):`r`n`r`n" + $errs.ToString())
+    if (Test-Path $global:KATK_LogDir) {
+        foreach ($f in @(Get-ChildItem $global:KATK_LogDir -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 20)) {
+            $t = Read-KATKTail $f.FullName $MaxEach
+            if ($null -ne $t) { & $add ('Logs/' + $f.Name) $t }
+        }
+    }
+    $zip.Dispose()
+    return $ms.ToArray()
+}
+
+function global:Send-KATKBugZip([byte[]]$Zip, [string]$Desc) {
+    # Trả về object: Ok, Code, Reason, Detail, RetryMin, Limit
+    $url = if ($env:KATK_BAOLOI_URL) { $env:KATK_BAOLOI_URL.TrimEnd('/') } else { 'https://baoloi.katk.io.vn' }
+    $r = [pscustomobject]@{ Ok = $false; Code = ''; Reason = ''; Detail = ''; RetryMin = 0; Limit = 0 }
+    $text = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $req = [Net.HttpWebRequest][Net.WebRequest]::Create("$url/report")
+        $req.Method = 'POST'; $req.Timeout = 120000; $req.ReadWriteTimeout = 120000; $req.UserAgent = 'KATK-BaoLoi/1'
+        $req.ServicePoint.Expect100Continue = $false
+        $req.Headers['X-App'] = 'kt'
+        $req.Headers['X-Device'] = Get-KATKDeviceId
+        $req.Headers['X-Version'] = ("$global:KATK_Version $global:KATK_Branch").Trim()
+        $d = "$Desc".Trim(); if ($d.Length -gt 500) { $d = $d.Substring(0, 500) }
+        if ($d) { $req.Headers['X-Desc'] = [Uri]::EscapeDataString($d) }
+        $req.ContentType = 'application/zip'; $req.ContentLength = $Zip.Length
+        $s = $req.GetRequestStream(); try { $s.Write($Zip, 0, $Zip.Length) } finally { $s.Dispose() }
+        $resp = $req.GetResponse()
+        try { $text = (New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd() } finally { $resp.Dispose() }
+    }
+    catch [Net.WebException] {
+        $resp = $_.Exception.Response
+        if ($resp) { try { $text = (New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd() } catch { }; $r.Detail = "HTTP $([int]$resp.StatusCode)" }
+        else { $r.Reason = 'network'; $r.Detail = $_.Exception.Message; return $r }
+    }
+    catch { $r.Reason = 'network'; $r.Detail = $_.Exception.Message; return $r }
+    try {
+        $j = $text | ConvertFrom-Json -ErrorAction Stop
+        $r.Ok = [bool]$j.ok; $r.Code = "$($j.code)"; $r.Reason = "$($j.reason)"; if ($j.detail) { $r.Detail = "$($j.detail)" }
+        $r.RetryMin = [int]("0$($j.retryMin)"); $r.Limit = [int]("0$($j.limit)")
+    }
+    catch { $r.Reason = 'busy' }
+    if (-not $r.Ok -and -not $r.Reason) { $r.Reason = 'server' }
+    return $r
+}
+
+function global:Get-KATKBugMessage($R) {
+    switch ($R.Reason) {
+        'rate'      { return "Máy này đã gửi $([Math]::Max(2, $R.Limit)) báo lỗi trong 1 giờ qua. Thử lại sau khoảng $([Math]::Max(1, $R.RetryMin)) phút." }
+        'rate_ip'   { return "Mạng này đã gửi quá nhiều báo lỗi trong 1 giờ qua. Thử lại sau khoảng $([Math]::Max(1, $R.RetryMin)) phút." }
+        'full'      { return "Máy chủ báo lỗi đang tạm ngưng nhận (đã chạm giới hạn miễn phí). Thử lại sau." }
+        'busy'      { return "Máy chủ báo lỗi đang quá tải. Thử lại sau." }
+        'too_large' { return "Báo cáo quá lớn để gửi." }
+        'network'   { return "Không kết nối được máy chủ báo lỗi. Kiểm tra mạng rồi thử lại." }
+        'bad_app'   { return "Máy chủ báo lỗi chưa nhận báo cáo từ KATK Tools." }
+        default     { return "Gửi không thành công ($($R.Reason) $($R.Detail))." }
+    }
+}
+
+function global:Show-KATKBugReport {
+    Clear-Host
+    Show-KATKHeader "GỬI BÁO LỖI CHO KATK"
+    Write-Host ""
+    Write-Host "Sẽ gửi cho KATK:" -ForegroundColor Yellow
+    Write-Host " • Nhật ký KATK Tools trên máy này (C:\KATK-Tools\Logs)" -ForegroundColor Gray
+    Write-Host " • Thông tin máy: hãng, model, CPU, RAM, ổ đĩa, phiên bản Windows" -ForegroundColor Gray
+    Write-Host "Đã che trước khi gửi: tên máy, tên người dùng, khoá Windows, mã kết nối máy in." -ForegroundColor DarkGray
+    Write-Host "Nhật ký tự xoá khi khởi động lại máy." -ForegroundColor DarkGray
+    Write-Host ""
+    Write-KATKLine
+    $desc = Read-Host "Mô tả ngắn lỗi gặp phải (Enter = bỏ qua, 0 = Hủy)"
+    if ("$desc".Trim() -eq '0') { return }
+    Write-KATKLog "Người dùng gửi báo lỗi"
+    Write-Host ""
+    Write-Host "Đang đóng gói và gửi..." -ForegroundColor Cyan
+    $zip = New-KATKBugZip $desc
+    if ($zip.Length -gt 9MB) { $zip = New-KATKBugZip $desc 1MB }
+    if ($zip.Length -gt 9MB) { $zip = New-KATKBugZip $desc 256KB }
+    $r = Send-KATKBugZip $zip $desc
+    Write-Host ""
+    if ($r.Ok) {
+        Write-KATKLog "Đã gửi báo lỗi $($r.Code)"
+        Show-KATKBox "✅ ĐÃ GỬI BÁO LỖI - MÃ: $($r.Code)" -Color Green -TextColor Yellow
+        $copied = $false
+        try { Set-Clipboard -Value $r.Code -ErrorAction Stop; $copied = $true } catch { }
+        Write-Host "Hãy gửi mã $($r.Code) cho KATK để được hỗ trợ$(if ($copied) { ' (đã chép sẵn, dán bằng Ctrl+V)' })." -ForegroundColor White
+    }
+    else {
+        $msg = Get-KATKBugMessage $r
+        Write-KATKLog "Gửi báo lỗi không được: $($r.Reason) $($r.Detail)"
+        Write-Host "❌ $msg" -ForegroundColor Red
+        try {
+            $desk = [Environment]::GetFolderPath('Desktop'); if (-not $desk -or -not (Test-Path $desk)) { $desk = $env:TEMP }
+            $p = Join-Path $desk ('KATK-BaoLoi_' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.zip')
+            [IO.File]::WriteAllBytes($p, $zip)
+            Write-Host "Đã lưu báo cáo tại: $p" -ForegroundColor Yellow
+            Write-Host "Có thể gửi tệp này cho KATK qua Zalo / email." -ForegroundColor Gray
+        } catch { }
+    }
+    Wait-KATKBack
+}
+
+# Cửa sổ có quyền Admin (menu chính, cửa sổ cài phần mềm...) tự ghi nhật ký
+if (Test-KATKAdmin) { Start-KATKLog }

@@ -40,17 +40,21 @@ function Invoke-KATKModule {
         Wait-KATKBack
         return
     }
+    Write-KATKLog "Chạy công cụ: $Path"
     try {
         Invoke-Expression $code
     }
     catch {
 
         if ("$($_.Exception.Message)" -ne "KATK_BACK") {
+            Write-KATKLog ("LỖI công cụ $Path : " + $_.Exception.Message + " | " + ("$($_.InvocationInfo.PositionMessage)" -replace "\s+", " ") + " | " + ("$($_.ScriptStackTrace)" -replace "\s+", " "))
             Write-Host ""
             Write-Host "❌ Module gặp lỗi: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "   Có thể gửi báo lỗi cho KATK: chọn [B] ở menu chính." -ForegroundColor Yellow
             Wait-KATKBack
         }
     }
+    Write-KATKLog "Xong công cụ: $Path"
 }
 
 function Show-KATKMenu {
@@ -70,6 +74,7 @@ function Show-KATKMenu {
         Write-Host ""
     }
 
+    Write-Host "[B] Gửi báo lỗi cho KATK" -ForegroundColor Cyan
     Write-Host "[0] Thoát" -ForegroundColor Red
     Write-Host "────────────────────────────────────────" -ForegroundColor DarkGray
 }
@@ -84,6 +89,11 @@ function Execute-Choice {
         return $false
     }
 
+    if ("$Choice".Trim() -match '^[bB]$') {
+        Show-KATKBugReport
+        return $true
+    }
+
     if ($KATK_Modules.Contains($Choice)) {
         $m = $KATK_Modules[$Choice]
         Show-Banner "Đang thực thi $($m.Name)"
@@ -91,7 +101,7 @@ function Execute-Choice {
     }
     else {
         Write-Host ""
-        Write-Host "❌ Lựa chọn không hợp lệ! Vui lòng chọn từ 0-$($KATK_Modules.Count)" -ForegroundColor Red
+        Write-Host "❌ Lựa chọn không hợp lệ! Vui lòng chọn từ 0-$($KATK_Modules.Count) hoặc B" -ForegroundColor Red
     }
 
     return $true
@@ -101,11 +111,11 @@ do {
 
     Show-KATKMenu
 
-    $choice = Read-Host "`nNhập lựa chọn và nhấn Enter (0-$($KATK_Modules.Count))"
+    $choice = Read-Host "`nNhập lựa chọn và nhấn Enter (0-$($KATK_Modules.Count), B = báo lỗi)"
 
     $continue = Execute-Choice $choice
 
-    if ($continue -and -not $KATK_Modules.Contains($choice)) { Start-Sleep -Seconds 1 }
+    if ($continue -and -not $KATK_Modules.Contains($choice) -and "$choice".Trim() -notmatch '^[bB]$') { Start-Sleep -Seconds 1 }
 
 } while ($continue)
 
