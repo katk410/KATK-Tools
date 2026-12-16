@@ -169,7 +169,7 @@ namespace KATKPrn
 }
 
 function global:ConvertFrom-KPDeviceId([string]$Text) {
-    # Chuỗi IEEE 1284: "MFG:Canon;MDL:LBP2900;CMD:...;CID:...;"
+
     $h = @{}
     foreach ($kv in "$Text".Split(';')) { if ($kv -match '^\s*([^:]+?)\s*:\s*(.*?)\s*$') { $k = $Matches[1].ToUpper(); if (-not $h.ContainsKey($k)) { $h[$k] = $Matches[2] } } }
     return @{
@@ -179,7 +179,7 @@ function global:ConvertFrom-KPDeviceId([string]$Text) {
 }
 
 function global:Get-KPIdsFromDeviceId($Id) {
-    # Windows đặt mã phần cứng = 20 ký tự đầu của hãng+model + CRC16
+
     if (-not $Id.Mfg -or -not $Id.Mdl) { return @() }
     $s = $Id.Mfg + $Id.Mdl
     $core = ($s.Substring(0, [Math]::Min(20, $s.Length)) + [KATKPrn.NetPrinter]::Crc($s)) -replace '[ ,]', '_'
@@ -200,7 +200,7 @@ function global:Get-KPNetPrinterInfo([string]$Ip, [int[]]$Ports) {
     if (-not $raw) { $raw = [KATKPrn.NetPrinter]::SnmpGet($Ip, '1.3.6.1.4.1.2699.1.2.1.2.1.1.3.1', 1200) }
     if (-not $name) { $name = [KATKPrn.NetPrinter]::SnmpGet($Ip, '1.3.6.1.2.1.25.3.2.1.3.1', 1200) }
     if (-not $name -and $raw) { $x = ConvertFrom-KPDeviceId $raw; $name = "$($x.Mfg) $($x.Mdl)".Trim() }
-    # Chỉ mở cổng 631 mà không trả lời kiểu máy in thì không phải máy in
+
     if (-not $name -and -not ($Ports -contains 9100)) { return $null }
     $id = ConvertFrom-KPDeviceId $raw
     if (-not $id.Mfg -and $name -match '^(HP|Canon|EPSON|Brother|Xerox|RICOH|KYOCERA|Lexmark|Samsung|Pantum|OKI|KONICA MINOLTA|SHARP|TOSHIBA|FUJIFILM)\s+(.+)$') { $id.Mfg = $Matches[1]; $id.Mdl = $Matches[2] }
@@ -224,7 +224,7 @@ function global:Find-KPNetPrinters([int]$TimeoutMs = 3000, [switch]$IncludeSelf)
 }
 
 function global:Install-KPNetDriver($Info) {
-    # Trả về tên driver dùng được, $null nếu không có
+
     $arch = Get-KPArch
     if (@($Info.HwIds).Count -eq 0) { Write-Host "   Máy in không cho biết model, không tự chọn driver được" -ForegroundColor Yellow; return $null }
     $m = Find-KPStoreDriver $Info.HwIds $arch
@@ -260,9 +260,9 @@ function global:Add-KPNetPrinter($Info, [string]$Driver) {
 function global:Test-KPIppSupported { return [bool]((Get-Command Add-Printer -ErrorAction SilentlyContinue).Parameters.ContainsKey('IppURL')) }
 
 function global:Add-KPIppPrinter($Info) {
-    # Driver chung của Windows (IPP), không phải tải gì
+
     $before = @((Get-Printer -ErrorAction SilentlyContinue).Name)
-    # Windows có khi báo lỗi 0x80070057 dù vẫn tạo xong máy in: xem kết quả thật thay vì tin mã lỗi
+
     $err = $null
     try { Add-Printer -IppURL $Info.IppUrl -ErrorAction Stop } catch { $err = $_.Exception.Message }
     for ($i = 0; $i -lt 20; $i++) {

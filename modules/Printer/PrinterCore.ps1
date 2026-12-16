@@ -578,7 +578,7 @@ function global:Get-KPInfModel {
 }
 
 function global:Find-KPStoreDriver([string[]]$HwIds, [string]$Arch) {
-    # Driver đã có trong Windows (kèm sẵn hoặc đã nạp), đăng ký xong trả về tên model
+
     $ids = @($HwIds | Where-Object { $_ }); if ($ids.Count -eq 0) { return $null }
     $files = @(Get-ChildItem "$env:SystemRoot\INF" -Filter '*.inf' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(oem\d+|prn.*|ntprint.*)\.inf$' })
     foreach ($id in $ids) {
@@ -729,7 +729,7 @@ function global:Get-KPPrinterHwIds([string]$PrinterName, [string]$DriverName) {
         }
     } catch { }
     if ($ids.Count -eq 0) {
-        # Tên thiết bị thường khác tên driver (vd. Brother): lấy theo cổng USB mà máy in đang dùng
+
         $port = (Get-KPPrinterExact $PrinterName).PortName
         if ($port -match '^(USB|LPT)\d+') {
             $rx = '^(USBPRINT|LPTENUM)\\.*\b' + $Matches[0] + '$'
@@ -757,7 +757,7 @@ function global:Get-KPDriverPackage([string]$DriverName) {
 function global:Get-KPServerConfig { Read-KPJson (Join-Path $global:KP_Dir 'server.json') }
 
 function global:Write-KPSecret([string]$Name, $Obj) {
-    # Tệp chỉ Administrators và SYSTEM đọc được
+
     Initialize-KPDir
     $f = Join-Path $global:KP_Dir $Name
     if (-not (Test-Path -LiteralPath $f)) { [IO.File]::WriteAllText($f, '{}') }
@@ -936,7 +936,7 @@ function global:Get-KPClientIdentity($Cfg) {
 }
 
 function global:Send-KPHello($Cfg, [string]$Ip, [int]$Port, [string[]]$Printers, [string]$Reason = "keep", [string]$ServerId = "") {
-    # 'ok', 'pin' (sai / thiếu mã kết nối) hoặc 'net' (không tới được máy chủ)
+
     $id = Get-KPClientIdentity $Cfg
     $id['printers'] = @($Printers)
     $req = [ordered]@{ op = 'hello'; reason = $Reason; client = $id }

@@ -89,7 +89,7 @@ function global:Wait-KATKBack {
 }
 
 function global:Set-KATKConsoleFont {
-    # Cửa sổ PowerShell cũ dùng phông Lucida Console, thiếu chữ tiếng Việt: đổi sang Consolas cho cửa sổ này
+
     if ($env:WT_SESSION) { return }
     try {
         if (-not ('KATKUI.Font' -as [type])) {
@@ -130,13 +130,12 @@ function global:Get-KATKElevateCommand {
 }
 
 function global:Start-KATKElevated {
-    # Mở lại KATK Tools với quyền Administrator (hộp thoại UAC). Trả về $true nếu đã mở.
+
     $branch = if ($global:KATK_Branch) { $global:KATK_Branch } else { 'stable' }
     $cmd = Get-KATKElevateCommand $branch "$($global:KATK_Label)"
     $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $psArgs = "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
 
-    # Tài khoản thường phải nhập mật khẩu của tài khoản khác: tài khoản đó có thể chưa có Windows Terminal -> dùng PowerShell
     $isAdminUser = [bool](& "$env:SystemRoot\System32\whoami.exe" /groups 2>$null | Select-String 'S-1-5-32-544' -SimpleMatch)
     $wt = if ($isAdminUser) { Get-Command wt.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
     $tries = @()
@@ -171,13 +170,6 @@ function global:Start-KATKElevated {
     }
 }
 
-# ============================================================================
-# Nhật ký + Gửi báo lỗi (lượt 783)
-# - Nhật ký: C:\KATK-Tools\Logs. Start-Transcript ghi lại mọi chữ hiện trên màn hình; su-kien.log ghi lỗi của từng công cụ.
-# - C:\KATK-Tools (kể cả nhật ký) tự xoá ở lần khởi động lại tới (tác vụ KATK_Cleanup, dùng chung với các công cụ khác).
-# - Gửi báo lỗi: nén nhật ký (đã che tên máy, tên người dùng, khoá Windows, mã kết nối máy in) + thông tin máy,
-#   gửi lên máy chủ báo lỗi chung của KATK (https://baoloi.katk.io.vn, X-App: kt). Máy chủ trả mã BL-xxxxx.
-# ============================================================================
 $global:KATK_Dir = 'C:\KATK-Tools'
 $global:KATK_LogDir = 'C:\KATK-Tools\Logs'
 
@@ -199,7 +191,7 @@ function global:Register-KATKCleanup {
   <Actions Context="Author"><Exec><Command>cmd.exe</Command><Arguments>/c rmdir /s /q "C:\KATK-Tools"</Arguments></Exec></Actions>
 </Task>
 "@
-        # 6 = tạo hoặc cập nhật, 5 = tài khoản dịch vụ (SYSTEM)
+
         [void]$folder.RegisterTask('KATK_Cleanup', $xml, 6, 'SYSTEM', $null, 5)
     } catch { }
 }
@@ -224,20 +216,19 @@ function global:Start-KATKLog {
 }
 
 function global:Get-KATKDeviceId {
-    # Mã thiết bị không lộ tên máy: KT + 6 ký tự đầu SHA1("KATK|tên máy")
+
     $sha = [Security.Cryptography.SHA1]::Create()
     $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('KATK|' + $env:COMPUTERNAME))
     return 'KT' + (-join ($h[0..2] | ForEach-Object { $_.ToString('X2') }))
 }
 
 function global:Protect-KATKText([string]$Text) {
-    # Che thông tin riêng trước khi gửi
+
     if (-not $Text) { return $Text }
     $t = [regex]::Replace($Text, '(?<![A-Z0-9])(?:[A-Z0-9]{5}-){4}([A-Z0-9]{5})(?![A-Z0-9])', 'XXXXX-XXXXX-XXXXX-XXXXX-$1')
     $t = [regex]::Replace($t, '(?im)^(Username|RunAs User|Machine|Host Application):.*$', '$1: (đã ẩn)')
     $t = [regex]::Replace($t, '(?i)(\\Users\\)[^\\\r\n"'']+', '$1<user>')
-    # Tên máy: che mọi chỗ (trừ tên trùng chữ thường gặp như KATK). Tên người dùng: chỉ che dạng "máy\tên" (đường dẫn đã che ở trên),
-    # vì tên ngắn như "KATK" / "Admin" mà che mọi chỗ sẽ phá cả nhật ký.
+
     foreach ($dom in @($env:USERDOMAIN, $env:COMPUTERNAME) | Where-Object { $_ } | Select-Object -Unique) {
         if ("$env:USERNAME") { $t = [regex]::Replace($t, '(?i)' + [regex]::Escape($dom) + '\\' + [regex]::Escape($env:USERNAME) + '(?![\w])', '<may>\<user>') }
     }
@@ -245,7 +236,7 @@ function global:Protect-KATKText([string]$Text) {
     if ($pc.Length -ge 4 -and $pc -notmatch '^(?i)(KATK|ADMIN|USER|PC|WINDOWS)$') {
         $t = [regex]::Replace($t, '(?i)(?<![\w-])' + [regex]::Escape($pc) + '(?![\w-])', '<may>')
     }
-    # Mã kết nối máy in: che chữ số trên dòng có hỏi/hiện mã và dòng ngay sau (chỗ người dùng gõ)
+
     $lines = $t -split "`n"; $mask = $false
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $hit = $lines[$i] -match '(?i)mã kết nối|mã mới \('
@@ -256,7 +247,7 @@ function global:Protect-KATKText([string]$Text) {
 }
 
 function global:Read-KATKTail([string]$Path, [int]$MaxBytes) {
-    # Đọc phần CUỐI tệp (đọc được cả khi tệp đang được ghi)
+
     try {
         $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
         try {
@@ -331,7 +322,7 @@ function global:New-KATKBugZip([string]$Desc, [int]$MaxEach = 3MB) {
 }
 
 function global:Send-KATKBugZip([byte[]]$Zip, [string]$Desc) {
-    # Trả về object: Ok, Code, Reason, Detail, RetryMin, Limit
+
     $url = if ($env:KATK_BAOLOI_URL) { $env:KATK_BAOLOI_URL.TrimEnd('/') } else { 'https://baoloi.katk.io.vn' }
     $r = [pscustomobject]@{ Ok = $false; Code = ''; Reason = ''; Detail = ''; RetryMin = 0; Limit = 0 }
     $text = $null
@@ -422,5 +413,4 @@ function global:Show-KATKBugReport {
     Wait-KATKBack
 }
 
-# Cửa sổ có quyền Admin (menu chính, cửa sổ cài phần mềm...) tự ghi nhật ký
 if (Test-KATKAdmin) { Start-KATKLog }

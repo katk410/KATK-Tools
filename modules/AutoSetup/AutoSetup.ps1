@@ -243,12 +243,12 @@ function Invoke-DisableBitLocker {
 }
 
 function Get-KATKSmartAppControl {
-    # 0 = tắt, 1 = bật, 2 = đánh giá, $null = Windows này không có Smart App Control
+
     return (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
 }
 
 function Test-KATKSacEnforced {
-    # Chính sách Smart App Control (bật / đánh giá) còn đang áp dụng trong nhân Windows hay không
+
     $ci = "$env:SystemRoot\System32\CiTool.exe"
     if (-not (Test-Path $ci)) { return $false }
     try {

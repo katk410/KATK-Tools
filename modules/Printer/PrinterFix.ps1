@@ -1,7 +1,7 @@
 $global:KP_PrnPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers'
 
 function global:Test-KPProtectedPrint {
-    # Chế độ in được bảo vệ (Windows protected print): chặn mọi driver của hãng
+
     $w = Get-ItemProperty "$global:KP_PrnPol\WPP" -ErrorAction SilentlyContinue
     return [bool]($w -and ($w.WindowsProtectedPrintGroupPolicyState -eq 1 -or $w.WindowsProtectedPrintMode -eq 1))
 }
@@ -15,7 +15,7 @@ function global:Disable-KPProtectedPrint {
 }
 
 function global:Confirm-KPVendorDriverAllowed {
-    # Gọi trước khi cài driver hãng. $false = không cài được / người dùng không đồng ý
+
     if (Test-KPProtectedPrint) {
         Write-Host ""
         Write-Host "⚠ Windows đang bật chế độ in được bảo vệ, chế độ này chặn mọi driver của hãng" -ForegroundColor Yellow
@@ -28,7 +28,7 @@ function global:Confirm-KPVendorDriverAllowed {
 }
 
 function global:Set-KPVendorFirst {
-    # Từ 07/2026 Windows 11 ưu tiên driver chung (Windows Ready Print) hơn driver hãng: tắt ưu tiên này để driver hãng được dùng
+
     if ([int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber -lt 26100) { return }
     $k = "$global:KP_PrnPol\DriverRanking"
     $v = Get-ItemProperty $k -ErrorAction SilentlyContinue
@@ -64,7 +64,7 @@ function global:Test-KPTcp([string]$Ip, [int]$Port) {
 }
 
 function global:Get-KPDiag {
-    # Mỗi dòng: Level (ok / warn / bad), Text, Fix
+
     $out = New-Object System.Collections.ArrayList
     function D($l, $t, $f = '') { [void]$out.Add([pscustomobject]@{ Level = $l; Text = $t; Fix = $f }) }
     $sp = Get-Service Spooler -ErrorAction SilentlyContinue
@@ -112,7 +112,7 @@ function global:Repair-KPOffline {
         if ($w.WorkOffline) { try { Set-CimInstance -InputObject $w -Property @{ WorkOffline = $false } -ErrorAction Stop; Write-Host "✔ $($w.Name): đã bỏ chế độ ngoại tuyến" -ForegroundColor Green; $n++ } catch { Write-Host "❌ $($w.Name): $($_.Exception.Message)" -ForegroundColor Red } }
         if ($w.PrinterState -band 1) { try { [void](Invoke-CimMethod -InputObject $w -MethodName Resume -ErrorAction Stop); Write-Host "✔ $($w.Name): đã cho in tiếp" -ForegroundColor Green; $n++ } catch { Write-Host "❌ $($w.Name): $($_.Exception.Message)" -ForegroundColor Red } }
     }
-    # Nhiều máy in không trả lời SNMP nên Windows báo "Offline" dù vẫn in được
+
     $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports'
     $used = @((Get-Printer -ErrorAction SilentlyContinue).PortName)
     foreach ($p in @(Get-ChildItem $key -ErrorAction SilentlyContinue)) {
@@ -145,7 +145,7 @@ function global:Set-KPRpc([ValidateSet('Pipe', 'NoPrivacy', 'Default')][string]$
 }
 
 function global:Export-KPDriver([string]$DriverName, [string]$OutDir) {
-    # Đóng gói driver thành .zip, dùng lại ở [1] > [2] trên máy khác
+
     $pkg = Get-KPDriverPackage $DriverName
     if ($pkg.Inbox -and $pkg.Dir) { throw "Driver này có sẵn trong Windows, không cần xuất" }
     if (-not $pkg.Dir -or -not (Test-Path -LiteralPath $pkg.Dir)) { throw "Windows không giữ gói cài của driver này (thường do cài qua máy in chia sẻ)" }

@@ -553,7 +553,7 @@ function Set-KPPinUI {
 }
 
 function Confirm-KPServerPin([string]$Ip, $Info, $Cfg, [string[]]$Mine) {
-    # Máy chủ có đặt mã: hỏi và thử ngay, $false = chưa đúng
+
     if (-not $Info.pin) { return $true }
     if ((Get-KPServerPin $Info.id) -and (Send-KPHello $Cfg $Ip ([int]$Info.ctlPort) $Mine 'keep' $Info.id) -eq 'ok') { return $true }
     for ($i = 0; $i -lt 3; $i++) {

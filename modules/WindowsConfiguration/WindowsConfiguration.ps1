@@ -2,7 +2,7 @@ if (-not (Get-Command Show-KATKHeader -ErrorAction SilentlyContinue)) {
     $katkBase = if ($global:KATK_BaseUrl) { $global:KATK_BaseUrl } else { "https://raw.githubusercontent.com/katk410/KATK-Tools/stable" }
     Invoke-Expression ((Invoke-RestMethod -Uri "$katkBase/core/UI.ps1" -UseBasicParsing).TrimStart([char]0xFEFF))
 }
-# Ghi registry bằng API PowerShell (không gọi reg.exe) - an toàn hơn và không bị trình diệt virus nghi ngờ.
+
 function Set-KWCReg {
     param([string]$Path, [string]$Name, $Value, [string]$Type = "DWord")
     if (-not (Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }
@@ -127,8 +127,7 @@ function Enable-AutoEndTasks {
 }
 
 function Disable-SmartAppControl {
-    # Khoá đúng để tắt Smart App Control là VerifiedAndReputablePolicyState (0 = tắt), rồi làm mới bằng CiTool.
-    # SacEnabled chỉ là cờ phụ, đổi riêng nó không tắt được tính năng.
+
     $path = "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy"
     $st = (Get-ItemProperty -Path $path -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
     if ($null -eq $st) { return [PSCustomObject]@{ Status = "Success"; Message = "Windows này không có Smart App Control" } }
@@ -227,13 +226,12 @@ Clear-RecycleBin -Force -ErrorAction SilentlyContinue
   </Principals>
 </Task>
 "@
-        # Đăng ký qua dịch vụ Task Scheduler (COM): chạy mọi bản Windows, không cần module ScheduledTasks.
-        # Kích hoạt: sự kiện 1074 (User32) khi người dùng tắt/khởi động lại máy. Chạy bằng SYSTEM.
+
         $svc = New-Object -ComObject Schedule.Service
         $svc.Connect()
         $folder = $svc.GetFolder("\")
         try { $folder.DeleteTask($taskName, 0) } catch { }
-        # 6 = tạo hoặc cập nhật, 5 = tài khoản dịch vụ
+
         [void]$folder.RegisterTask($taskName, $xmlContent, 6, "SYSTEM", $null, 5)
         return [PSCustomObject]@{ Status = "Success"; Message = "Đã thiết lập tự động xóa Temp khi tắt máy" }
     } catch {

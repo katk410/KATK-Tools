@@ -16,7 +16,7 @@ schtasks /delete /tn $taskName /f 2>$null | Out-Null
 schtasks /create /tn $taskName /tr "$taskCommand" /sc onstart /ru SYSTEM /rl HIGHEST /f | Out-Null
 
 if (Test-Path $tempDir) {
-    # Dọn tệp tải lần trước, giữ lại nhật ký (Logs) để còn gửi báo lỗi
+
     Get-ChildItem -LiteralPath $tempDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'Logs' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
 
