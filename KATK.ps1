@@ -11,6 +11,8 @@ $global:KATK_Version = "3.0"
 
 try { Invoke-Expression ((Invoke-RestMethod -Uri "$global:KATK_BaseUrl/core/UI.ps1" -UseBasicParsing -ErrorAction Stop).TrimStart([char]0xFEFF)) }
 catch { Write-Host "❌ Không tải được giao diện KATK: $($_.Exception.Message)" -ForegroundColor Red; return }
+Set-KATKConsoleFont
+if (-not (Test-KATKAdmin)) { [void](Start-KATKElevated); return }
 $global:KATK_InMenu = $true
 
 $KATK_Modules = [ordered]@{
@@ -20,7 +22,7 @@ $KATK_Modules = [ordered]@{
     '4' = @{ Name = "KATK Windows Changes License"; Desc = "Thay đổi phiên bản Windows";                               Path = "modules/WindowsLicense/WindowsLicense.ps1" }
     '5' = @{ Name = "KATK Windows Configuration";   Desc = "Tối ưu hóa hệ thống Windows";                              Path = "modules/WindowsConfiguration/WindowsConfiguration.ps1" }
     '6' = @{ Name = "KATK Office Tools";            Desc = "Tools Uninstall và Install Office";                        Path = "modules/OfficeTools/OfficeTools.ps1" }
-    '7' = @{ Name = "KATK Printer (Beta)";          Desc = "Cài driver, chia sẻ máy in qua mạng LAN / Wi-Fi, xoá máy in"; Path = "modules/Printer/Printer.ps1" }
+    '7' = @{ Name = "KATK Printer (Beta)";          Desc = "Cài driver, chia sẻ máy in qua mạng LAN / Wi-Fi, sửa lỗi máy in"; Path = "modules/Printer/Printer.ps1" }
 }
 
 function Invoke-KATKModule {

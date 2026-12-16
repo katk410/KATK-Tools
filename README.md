@@ -6,7 +6,7 @@ Trang giới thiệu: https://katk.io.vn
 
 ## Cách dùng
 
-Mở **PowerShell / Terminal (Admin)** và chạy:
+Mở **PowerShell** hoặc **Terminal** và chạy (chưa có quyền Admin thì công cụ tự hỏi, chọn **Yes**):
 
 ```powershell
 irm https://katk.io.vn | iex

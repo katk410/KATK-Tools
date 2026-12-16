@@ -82,6 +82,13 @@ namespace KATKPrn
             return j;
         }
 
+        /// <summary>Mã chứng thực máy con: SHA256(mã máy chủ | mã kết nối | mã máy con). Không gửi mã kết nối qua mạng.</summary>
+        public static string Auth(string serverId, string pin, string clientId)
+        {
+            using (System.Security.Cryptography.SHA256 h = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(serverId + "|" + pin + "|" + clientId))).Replace("-", "");
+        }
+
         public static string ReadLine(Stream s, int max)
         {
             MemoryStream ms = new MemoryStream();
@@ -222,6 +229,7 @@ namespace KATKPrn
         static readonly object _logLock = new object(), _clientLock = new object();
         static readonly Dictionary<string, object> _printLocks = new Dictionary<string, object>();
         static ArrayList _clients = new ArrayList();
+        static string _pin = "";   // mã kết nối (access.json), rỗng = ai trong mạng LAN cũng in được
         static JavaScriptSerializer J = Net.Json();
 
         public static void Log(string s)
@@ -250,7 +258,9 @@ namespace KATKPrn
             // Tệp in dở của lần chạy trước (không biết đã đủ / đã gửi chưa): bỏ, tránh in lỗi hoặc in trùng
             foreach (string f in Directory.GetFiles(Path.Combine(dir, "spool"), "*.prn")) { try { File.Delete(f); Log("Bỏ lệnh in dở của lần chạy trước: " + Path.GetFileName(f)); } catch { } }
             LoadClients();
-            Log("Khởi động máy chủ " + Str(_cfg, "name") + " (" + Str(_cfg, "id") + "), " + Printers().Count + " máy in");
+            string af = Path.Combine(dir, "access.json");
+            if (File.Exists(af)) _pin = Str(J.Deserialize<Dictionary<string, object>>(File.ReadAllText(af, Encoding.UTF8)), "pin");
+            Log("Khởi động máy chủ " + Str(_cfg, "name") + " (" + Str(_cfg, "id") + "), " + Printers().Count + " máy in" + (_pin.Length > 0 ? ", cần mã kết nối" : ""));
             foreach (object o in Printers())
             {
                 Dictionary<string, object> p = (Dictionary<string, object>)o;
@@ -318,6 +328,9 @@ namespace KATKPrn
                     catch (IOException ex) { Log("Bỏ lệnh in từ " + ip + ": kết nối ngắt giữa chừng sau " + size + " byte (" + ex.Message + ")"); size = 0; }
                 }
                 if (size == 0) return;   // máy con chỉ dò cổng (không có dữ liệu)
+                // Máy con đổi IP: chờ tác vụ giữ kết nối của nó chào lại, rồi mới bỏ lệnh in
+                for (int w = 0; w < 40 && !Allowed(ip); w++) Thread.Sleep(3000);
+                if (!Allowed(ip)) { Log("Bỏ lệnh in từ " + ip + " vào " + printer + ": máy này chưa nhập mã kết nối"); return; }
                 object lk;
                 lock (_printLocks) { if (!_printLocks.TryGetValue(printer, out lk)) { lk = new object(); _printLocks[printer] = lk; } }
                 string err;
@@ -360,7 +373,21 @@ namespace KATKPrn
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["id"] = Str(_cfg, "id"); d["name"] = Str(_cfg, "name"); d["ctlPort"] = Int(_cfg, "ctlPort", 9180);
             d["printers"] = Printers();
+            d["pin"] = _pin.Length > 0;
             return d;
+        }
+
+        static bool AuthOk(Dictionary<string, object> req, string clientId)
+        {
+            if (_pin.Length == 0) return true;
+            return clientId.Length > 0 && string.Equals(Str(req, "auth"), Net.Auth(Str(_cfg, "id"), _pin, clientId), StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool Allowed(string ip)
+        {
+            if (_pin.Length == 0 || ip == "127.0.0.1") return true;
+            string tag = Net.Auth(Str(_cfg, "id"), _pin, "");
+            lock (_clientLock) { Dictionary<string, object> d = FindClient("ip", ip); return d != null && Str(d, "auth") == tag; }
         }
 
         static void HandleCtl(TcpClient c)
@@ -376,7 +403,13 @@ namespace KATKPrn
                     Dictionary<string, object> req = J.Deserialize<Dictionary<string, object>>(Net.ReadLine(s, 1 << 20));
                     string op = Str(req, "op");
                     if (op == "info") Net.WriteLine(s, J.Serialize(Info()));
-                    else if (op == "hello") { Register(req, ip); Net.WriteLine(s, "{\"ok\":true}"); }
+                    else if (op == "hello")
+                    {
+                        Dictionary<string, object> hc = req.ContainsKey("client") ? req["client"] as Dictionary<string, object> : null;
+                        if (!AuthOk(req, Str(hc, "id"))) { Log("Sai mã kết nối từ " + ip + " (" + Str(hc, "name") + ")"); Thread.Sleep(2000); Net.WriteLine(s, "{\"ok\":false,\"error\":\"pin\"}"); return; }
+                        Register(req, ip); Net.WriteLine(s, "{\"ok\":true}");
+                    }
+                    else if (op == "driver" && !AuthOk(req, Str(req, "cid"))) { Thread.Sleep(2000); Net.WriteLine(s, "{\"ok\":false,\"error\":\"pin\"}"); }
                     else if (op == "driver")
                     {
                         string zip = null; int port = Int(req, "port", 0);
@@ -442,7 +475,7 @@ namespace KATKPrn
                 if (isNew) { if (_clients.Count >= 500) _clients.RemoveAt(0); d = new Dictionary<string, object>(); d["firstSeen"] = now; _clients.Add(d); }
                 foreach (string k in new string[] { "id", "name", "user", "arch", "os", "code" }) d[k] = Str(cl, k);
                 foreach (object o in _clients) { Dictionary<string, object> x = o as Dictionary<string, object>; if (x != null && x != d && Str(x, "ip") == ip) x["ip"] = ""; }
-                d["ip"] = ip; d["lastSeen"] = now;
+                d["ip"] = ip; d["lastSeen"] = now; d["auth"] = _pin.Length > 0 ? Net.Auth(Str(_cfg, "id"), _pin, "") : "";
                 if (cl.ContainsKey("printers")) d["printers"] = cl["printers"];
                 SaveClients();
                 if (isNew || Str(req, "reason") == "connect") Log("Máy con " + Str(cl, "name") + " (" + ip + ", mã " + Str(cl, "code") + ") đã kết nối");
@@ -539,6 +572,21 @@ function global:Get-KPInfModel {
                 $ids = @($Matches[2].Split(',') | Select-Object -Skip 1 | ForEach-Object { $_.Trim().ToLower() })
                 foreach ($id in $ids) { if ($want -contains $id) { return $model } }
             }
+        }
+    }
+    return $null
+}
+
+function global:Find-KPStoreDriver([string[]]$HwIds, [string]$Arch) {
+    # Driver đã có trong Windows (kèm sẵn hoặc đã nạp), đăng ký xong trả về tên model
+    $ids = @($HwIds | Where-Object { $_ }); if ($ids.Count -eq 0) { return $null }
+    $files = @(Get-ChildItem "$env:SystemRoot\INF" -Filter '*.inf' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(oem\d+|prn.*|ntprint.*)\.inf$' })
+    foreach ($id in $ids) {
+        foreach ($f in @($files | Where-Object { Select-String -LiteralPath $_.FullName -Pattern $id -SimpleMatch -Quiet })) {
+            $m = Get-KPInfModel -InfPath $f.FullName -HwIds @($id) -Arch $Arch
+            if (-not $m) { continue }
+            if (Test-KPDriver $m) { return $m }
+            try { Add-PrinterDriver -Name $m -ErrorAction Stop; return $m } catch { }
         }
     }
     return $null
@@ -680,6 +728,14 @@ function global:Get-KPPrinterHwIds([string]$PrinterName, [string]$DriverName) {
             if ($d.Name -eq $DriverName -or $d.Name -eq $PrinterName) { $ids += @($d.HardwareID) }
         }
     } catch { }
+    if ($ids.Count -eq 0) {
+        # Tên thiết bị thường khác tên driver (vd. Brother): lấy theo cổng USB mà máy in đang dùng
+        $port = (Get-KPPrinterExact $PrinterName).PortName
+        if ($port -match '^(USB|LPT)\d+') {
+            $rx = '^(USBPRINT|LPTENUM)\\.*\b' + $Matches[0] + '$'
+            try { foreach ($d in @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { "$($_.DeviceID)" -match $rx })) { $ids += @($d.HardwareID) + @($d.CompatibleID) } } catch { }
+        }
+    }
 
     try { $ids = @((Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers\' + $PrinterName + '\PnPData') -ErrorAction Stop).HardwareID) + $ids } catch { }
     $dh = (Get-KPDriverExact $DriverName | Select-Object -First 1).HardwareID
@@ -699,6 +755,34 @@ function global:Get-KPDriverPackage([string]$DriverName) {
 }
 
 function global:Get-KPServerConfig { Read-KPJson (Join-Path $global:KP_Dir 'server.json') }
+
+function global:Write-KPSecret([string]$Name, $Obj) {
+    # Tệp chỉ Administrators và SYSTEM đọc được
+    Initialize-KPDir
+    $f = Join-Path $global:KP_Dir $Name
+    if (-not (Test-Path -LiteralPath $f)) { [IO.File]::WriteAllText($f, '{}') }
+    & icacls.exe $f /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" 2>&1 | Out-Null
+    [IO.File]::WriteAllText($f, (ConvertTo-Json -InputObject $Obj -Depth 5), (New-Object Text.UTF8Encoding($false)))
+}
+
+function global:Get-KPPin { return "$((Read-KPJson (Join-Path $global:KP_Dir 'access.json')).pin)" }
+
+function global:Set-KPPin([string]$Pin) {
+    if ($Pin) { Write-KPSecret 'access.json' ([ordered]@{ pin = $Pin }) } else { Remove-Item (Join-Path $global:KP_Dir 'access.json') -Force -ErrorAction SilentlyContinue }
+    if (Get-KPServerConfig) { Install-KPHostFiles; Register-KPServerTask }
+}
+
+function global:Get-KPServerPin([string]$ServerId) {
+    $a = Read-KPJson (Join-Path $global:KP_Dir 'client-auth.json')
+    if ($a -and $a.PSObject.Properties[$ServerId]) { return "$($a.$ServerId)" }
+    return ''
+}
+
+function global:Save-KPServerPin([string]$ServerId, [string]$Pin) {
+    $a = Read-KPJson (Join-Path $global:KP_Dir 'client-auth.json'); if (-not $a) { $a = [pscustomobject]@{} }
+    $a | Add-Member -NotePropertyName $ServerId -NotePropertyValue $Pin -Force
+    Write-KPSecret 'client-auth.json' $a
+}
 
 function global:Set-KPServer {
 
@@ -791,7 +875,7 @@ function global:Remove-KPServer {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Unregister-ScheduledTask -TaskPath $global:KP_TaskPath -TaskName $global:KP_SrvTask -Confirm:$false -ErrorAction SilentlyContinue
     Remove-NetFirewallRule -Group $global:KP_FwGroup -ErrorAction SilentlyContinue
-    foreach ($f in 'server.json', 'clients.json', 'server.log') { Remove-Item (Join-Path $global:KP_Dir $f) -Force -ErrorAction SilentlyContinue }
+    foreach ($f in 'server.json', 'clients.json', 'server.log', 'access.json') { Remove-Item (Join-Path $global:KP_Dir $f) -Force -ErrorAction SilentlyContinue }
     Remove-Item (Join-Path $global:KP_Dir 'drivers'), (Join-Path $global:KP_Dir 'spool') -Recurse -Force -ErrorAction SilentlyContinue
 }
 
@@ -851,16 +935,21 @@ function global:Get-KPClientIdentity($Cfg) {
     }
 }
 
-function global:Send-KPHello($Cfg, [string]$Ip, [int]$Port, [string[]]$Printers, [string]$Reason = "keep") {
+function global:Send-KPHello($Cfg, [string]$Ip, [int]$Port, [string[]]$Printers, [string]$Reason = "keep", [string]$ServerId = "") {
+    # 'ok', 'pin' (sai / thiếu mã kết nối) hoặc 'net' (không tới được máy chủ)
     $id = Get-KPClientIdentity $Cfg
     $id['printers'] = @($Printers)
     $req = [ordered]@{ op = 'hello'; reason = $Reason; client = $id }
-    try { [void][KATKPrn.Net]::Request($Ip, $Port, (ConvertTo-Json -InputObject $req -Depth 5 -Compress), 4000); return $true } catch { return $false }
+    $pin = if ($ServerId) { Get-KPServerPin $ServerId } else { '' }
+    if ($pin) { $req['auth'] = [KATKPrn.Net]::Auth($ServerId, $pin, $Cfg.id) }
+    try { $r = [KATKPrn.Net]::Request($Ip, $Port, (ConvertTo-Json -InputObject $req -Depth 5 -Compress), 4000) | ConvertFrom-Json } catch { return 'net' }
+    if ($r -and $r.ok -eq $false -and $r.error -eq 'pin') { return 'pin' }
+    return 'ok'
 }
 
 function global:Install-KPClientDriver {
 
-    param($P, [string]$ServerIp, [int]$CtlPort, [switch]$NoPrompt)
+    param($P, [string]$ServerIp, [int]$CtlPort, [switch]$NoPrompt, [string]$ServerId = "", [string]$ClientId = "")
     $arch = Get-KPArch
     if (Test-KPDriver $P.driver) { return $P.driver }
     try { Add-PrinterDriver -Name $P.driver -ErrorAction Stop; Write-Host "   ✔ Driver có sẵn trong Windows: $($P.driver)" -ForegroundColor Green; return $P.driver } catch { }
@@ -869,7 +958,10 @@ function global:Install-KPClientDriver {
         $zip = Join-Path $env:TEMP ("katk-drv-" + [Guid]::NewGuid().ToString('N').Substring(0, 8) + ".zip")
         $dir = $zip -replace '\.zip$', ''
         try {
-            if ([KATKPrn.Net]::Download($ServerIp, $CtlPort, ('{"op":"driver","port":' + [int]$P.port + '}'), $zip)) {
+            $ask = [ordered]@{ op = 'driver'; port = [int]$P.port }
+            $pin = if ($ServerId) { Get-KPServerPin $ServerId } else { '' }
+            if ($pin) { $ask['cid'] = $ClientId; $ask['auth'] = [KATKPrn.Net]::Auth($ServerId, $pin, $ClientId) }
+            if ([KATKPrn.Net]::Download($ServerIp, $CtlPort, (ConvertTo-Json -InputObject $ask -Compress), $zip)) {
                 Add-Type -AssemblyName System.IO.Compression.FileSystem
                 [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dir)
                 if (Install-KPInfDriver -Dir $dir -Model $P.driver) { Write-Host "   ✔ Đã cài driver từ máy chủ" -ForegroundColor Green; return $P.driver }
@@ -879,6 +971,8 @@ function global:Install-KPClientDriver {
     }
     elseif ($P.pkg) { Write-Host "   Driver của máy chủ là bản $($P.driverArch.ToUpper()), máy này cần $($arch.ToUpper()) -> tìm bản phù hợp..." -ForegroundColor Gray }
     if (@($P.hwids).Count -gt 0) {
+        $m = Find-KPStoreDriver @($P.hwids) $arch
+        if ($m) { Write-Host "   ✔ Driver có sẵn trong Windows: $m" -ForegroundColor Green; return $m }
         $hit = Find-KPCatalogDriver -HwIds @($P.hwids) -Arch $arch
         if ($hit) {
             Write-Host "   Cài driver: $($hit.Model)" -ForegroundColor Gray
@@ -1081,7 +1175,7 @@ function global:Invoke-KPKeeper {
                 $p.port = [int]$rp.port
             } catch { KLog "Lỗi đổi cổng $($p.queue): $($_.Exception.Message)" }
         }
-        [void](Send-KPHello $cfg $s.ip ([int]$s.ctlPort) @($s.printers | ForEach-Object { $_.remote }))
+        if ((Send-KPHello $cfg $s.ip ([int]$s.ctlPort) @($s.printers | ForEach-Object { $_.remote }) 'keep' $s.id) -eq 'pin') { KLog "Máy chủ $($s.name) đã đổi mã kết nối, cần kết nối lại bằng KATK Tools" }
     }
     $cfg.servers = @($cfg.servers | Where-Object { @($_.printers).Count -gt 0 })
     Save-KPClientConfig $cfg
@@ -1105,7 +1199,7 @@ function global:Connect-KPPrinters {
         Write-Host ""
         Write-Host "▶ $($p.name)" -ForegroundColor Cyan
         try {
-            $drv = Install-KPClientDriver -P $p -ServerIp $ServerIp -CtlPort ([int]$Info.ctlPort) -NoPrompt:$NoPrompt
+            $drv = Install-KPClientDriver -P $p -ServerIp $ServerIp -CtlPort ([int]$Info.ctlPort) -NoPrompt:$NoPrompt -ServerId $Info.id -ClientId $cfg.id
             if (-not $drv) { $results += [pscustomobject]@{ Printer = $p.name; Queue = $null; Ok = $false; Note = "Không có driver" }; continue }
             $queue = Add-KPClientPrinter -ServerName $Info.name -ServerIp $ServerIp -P $p -Driver $drv
             Write-Host "   ✔ Đã thêm máy in: $queue" -ForegroundColor Green
@@ -1122,7 +1216,7 @@ function global:Connect-KPPrinters {
     $cfg.servers = @($cfg.servers | Where-Object { @($_.printers).Count -gt 0 })
     Save-KPClientConfig $cfg
     if (@($cfg.servers).Count -gt 0) { Install-KPHostFiles; Register-KPKeeperTask }
-    [void](Send-KPHello $cfg $ServerIp ([int]$Info.ctlPort) @($srv.printers | ForEach-Object { $_.remote }) 'connect')
+    [void](Send-KPHello $cfg $ServerIp ([int]$Info.ctlPort) @($srv.printers | ForEach-Object { $_.remote }) 'connect' $Info.id)
     if (-not $NoTestPage) {
         foreach ($r in @($results | Where-Object Ok)) {
             try { Start-KPTestPage -Queue $r.Queue -ServerName $Info.name -ServerPrinter $r.Printer -Identity $ident; Write-Host "   🖨 Đã gửi trang in thử: $($r.Queue)" -ForegroundColor Green }

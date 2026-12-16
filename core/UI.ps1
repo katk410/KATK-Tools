@@ -88,6 +88,28 @@ function global:Wait-KATKBack {
     try { $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown") } catch { $null = Read-Host }
 }
 
+function global:Set-KATKConsoleFont {
+    # Cửa sổ PowerShell cũ dùng phông Lucida Console, thiếu chữ tiếng Việt: đổi sang Consolas cho cửa sổ này
+    if ($env:WT_SESSION) { return }
+    try {
+        if (-not ('KATKUI.Font' -as [type])) {
+            Add-Type -ErrorAction Stop -TypeDefinition @"
+using System;using System.Runtime.InteropServices;
+namespace KATKUI{public static class Font{
+[StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]struct F{public uint cb;public uint n;public short x;public short y;public int fam;public int w;[MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string face;}
+[DllImport("kernel32.dll")]static extern IntPtr GetStdHandle(int n);
+[DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern bool GetCurrentConsoleFontEx(IntPtr h,bool m,ref F f);
+[DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern bool SetCurrentConsoleFontEx(IntPtr h,bool m,ref F f);
+public static void Fix(){IntPtr h=GetStdHandle(-11);F f=new F();f.cb=(uint)Marshal.SizeOf(typeof(F));
+if(!GetCurrentConsoleFontEx(h,false,ref f))return;if(f.face!="Lucida Console"&&f.face!="Terminal")return;
+f.face="Consolas";f.fam=54;f.w=400;f.n=0;f.x=0;if(f.y<16)f.y=16;SetCurrentConsoleFontEx(h,false,ref f);}}}
+"@
+        }
+        [KATKUI.Font]::Fix()
+    }
+    catch { }
+}
+
 function global:Test-KATKAdmin {
     $p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -95,7 +117,56 @@ function global:Test-KATKAdmin {
 
 function global:Assert-KATKAdmin {
     if (Test-KATKAdmin) { return }
-    Show-KATKBox "⛔ VUI LÒNG CHẠY VỚI QUYỀN ADMINISTRATOR!" -Color Red -TextColor Yellow
-    Wait-KATKBack
+    [void](Start-KATKElevated)
     Exit-KATKModule
+}
+
+function global:Get-KATKElevateCommand {
+    param([string]$Branch, [string]$Label)
+    if ($Branch -notmatch '^[\w.\-]+$') { $Branch = 'stable' }
+    if ($Label -notmatch '^\w*$') { $Label = '' }
+    $url = "https://raw.githubusercontent.com/katk410/KATK-Tools/$Branch/KATK.ps1"
+    return "[Net.ServicePointManager]::SecurityProtocol='Tls12';`$global:KATK_NextBranch='$Branch';`$global:KATK_NextLabel='$Label';try{irm '$url' -ErrorAction Stop|iex}catch{`$_;Read-Host 'Enter'}"
+}
+
+function global:Start-KATKElevated {
+    # Mở lại KATK Tools với quyền Administrator (hộp thoại UAC). Trả về $true nếu đã mở.
+    $branch = if ($global:KATK_Branch) { $global:KATK_Branch } else { 'stable' }
+    $cmd = Get-KATKElevateCommand $branch "$($global:KATK_Label)"
+    $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $psArgs = "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
+
+    # Tài khoản thường phải nhập mật khẩu của tài khoản khác: tài khoản đó có thể chưa có Windows Terminal -> dùng PowerShell
+    $isAdminUser = [bool](& "$env:SystemRoot\System32\whoami.exe" /groups 2>$null | Select-String 'S-1-5-32-544' -SimpleMatch)
+    $wt = if ($isAdminUser) { Get-Command wt.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    $tries = @()
+    if ($wt) { $tries += , @('wt.exe', ("-w -1 nt --title `"KATK Tools`" `"$ps`" " + ($psArgs -replace ';', '\;'))) }
+    $tries += , @($ps, $psArgs)
+
+    while ($true) {
+        Show-KATKBox "🛡️ KATK Tools cần quyền Administrator" -Color Yellow -TextColor White
+        Write-Host "Chọn Yes ở hộp thoại của Windows để tiếp tục..." -ForegroundColor Cyan
+        $denied = $false; $err = $null
+        foreach ($t in $tries) {
+            try {
+                Start-Process -FilePath $t[0] -ArgumentList $t[1] -Verb RunAs -ErrorAction Stop
+                Write-Host ""
+                Write-Host "✅ Đã mở cửa sổ KATK Tools mới với quyền Administrator" -ForegroundColor Green
+                Write-Host "   Cửa sổ này đóng được rồi." -ForegroundColor Gray
+                return $true
+            }
+            catch {
+                $err = $_.Exception
+                $in = $err; while ($in.InnerException) { $in = $in.InnerException }
+                if ($in -is [ComponentModel.Win32Exception] -and $in.NativeErrorCode -eq 1223 -or "$($err.Message)" -match 'cancel') { $denied = $true; break }
+            }
+        }
+        Write-Host ""
+        if ($denied) { Write-Host "⛔ Bạn chưa cho phép nên KATK Tools không chạy được." -ForegroundColor Red }
+        else {
+            Write-Host "⛔ Không xin được quyền Administrator: $($err.Message)" -ForegroundColor Red
+            Write-Host "   Hãy bấm chuột phải nút Start > Terminal (Admin) rồi chạy lại lệnh." -ForegroundColor Gray
+        }
+        if ((Read-Host "Enter = hỏi lại, 0 = thoát") -eq '0') { return $false }
+    }
 }

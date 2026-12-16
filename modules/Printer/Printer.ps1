@@ -10,11 +10,13 @@ try {
         $global:KP_CoreText = [IO.File]::ReadAllText((Join-Path $global:KATK_PrnLocal 'PrinterCore.ps1'))
         $global:KP_HostText = [IO.File]::ReadAllText((Join-Path $global:KATK_PrnLocal 'PrinterHost.ps1'))
         $global:KP_VendorText = [IO.File]::ReadAllText((Join-Path $global:KATK_PrnLocal 'vendors.json'))
+        $menuText = @('PrinterNet.ps1', 'PrinterFix.ps1' | ForEach-Object { [IO.File]::ReadAllText((Join-Path $global:KATK_PrnLocal $_)) })
     }
     else {
         $prnBase = "$(if ($global:KATK_BaseUrl) { $global:KATK_BaseUrl } else { 'https://raw.githubusercontent.com/katk410/KATK-Tools/stable' })/modules/Printer"
         $global:KP_CoreText = (Invoke-RestMethod -Uri "$prnBase/PrinterCore.ps1" -UseBasicParsing -ErrorAction Stop).TrimStart([char]0xFEFF)
         $global:KP_HostText = (Invoke-RestMethod -Uri "$prnBase/PrinterHost.ps1" -UseBasicParsing -ErrorAction Stop).TrimStart([char]0xFEFF)
+        $menuText = @('PrinterNet.ps1', 'PrinterFix.ps1' | ForEach-Object { (Invoke-RestMethod -Uri "$prnBase/$_" -UseBasicParsing -ErrorAction Stop).TrimStart([char]0xFEFF) })
     }
     if (-not $global:KATK_PrnLocal) {
 
@@ -22,6 +24,7 @@ try {
         try { $global:KP_VendorText = (Invoke-WebRequest -Uri "$prnBase/vendors.json" -UseBasicParsing -ErrorAction Stop).Content.TrimStart([char]0xFEFF) } catch { Write-Host "⚠ Chưa tải được danh mục driver của hãng" -ForegroundColor Yellow }
     }
     . ([ScriptBlock]::Create($global:KP_CoreText.TrimStart([char]0xFEFF)))
+    foreach ($t in $menuText) { . ([ScriptBlock]::Create($t.TrimStart([char]0xFEFF))) }
 }
 catch {
     Write-Host "❌ Không tải được KATK Printer, vui lòng kiểm tra mạng hoặc liên hệ ADMIN!" -ForegroundColor Red
@@ -57,28 +60,29 @@ function Show-KPAttached {
         Write-Host ""
         Write-Host "Không thấy máy in nào đang cắm." -ForegroundColor Yellow
         Write-Host "- Kiểm tra cáp USB và bật nguồn máy in" -ForegroundColor Gray
-        Write-Host "- Máy in Wi-Fi / mạng: dùng mục Thêm máy in của Windows" -ForegroundColor Gray
+        Write-Host "- Máy in Wi-Fi / mạng: dùng mục [3] Máy in mạng" -ForegroundColor Gray
         Wait-KATKBack; return
     }
     Write-Host ""
     for ($i = 0; $i -lt $devs.Count; $i++) {
         $d = $devs[$i]
         Write-Host ("[{0}] {1}" -f ($i + 1), $d.Name) -ForegroundColor White -NoNewline
-        if ($d.HasDriver) { Write-Host "  ✔ đã có driver" -ForegroundColor Green } else { Write-Host "  ✖ chưa có driver" -ForegroundColor Yellow }
+        if ($d.HasDriver) { $dn = Get-KPDeviceDriver $d; if ($dn -match '(?i)IPP Class Driver') { Write-Host "  ✔ driver chung của Windows, chỉ in cơ bản (chọn số để cài driver hãng)" -ForegroundColor Cyan } else { Write-Host "  ✔ đã có driver$(if ($dn) { ": $dn" })" -ForegroundColor Green } } else { Write-Host "  ✖ chưa có driver" -ForegroundColor Yellow }
         Write-Host "    $($d.HwIds[0])" -ForegroundColor DarkGray
     }
     $need = @($devs | Where-Object { -not $_.HasDriver })
     Write-Host ""
     if ($need.Count -eq 0) { Write-Host "Mọi máy in đều đã có driver." -ForegroundColor Green }
-    Write-Host "Nhập số máy in cần cài driver (vd: 1 2), Enter = tất cả máy in chưa có driver, 0 = quay lại" -ForegroundColor Yellow
+    Write-Host "Nhập số máy in cần cài driver (vd: 1 2)$(if ($need.Count) { ', Enter = tất cả máy in chưa có driver' }), 0 = quay lại" -ForegroundColor Yellow
     $c = Read-Host "Chọn"
     if ($c -eq '0') { return }
     $pick = if ([string]::IsNullOrWhiteSpace($c)) { $need } else { @(Read-KPNumbers $c $devs.Count | ForEach-Object { $devs[$_ - 1] }) }
     if ($pick.Count -eq 0) { Write-Host "Không có máy in nào để cài." -ForegroundColor Gray; Wait-KATKBack; return }
+    if (-not (Confirm-KPVendorDriverAllowed)) { Wait-KATKBack; return }
     foreach ($d in $pick) {
         Write-Host ""
         Write-Host "▶ $($d.Name)" -ForegroundColor Cyan
-        if (Install-KPAttachedDriver -Device $d) { Write-Host "   ✔ Đã cài driver" -ForegroundColor Green }
+        if (Install-KPAttachedDriver -Device $d) { Write-Host "   ✔ Đã cài driver" -ForegroundColor Green; $q = Get-KPDeviceQueue $d; if ($q) { Read-KPTestPrint $q } }
         else {
             Write-Host "   ❌ Không tìm được driver $arch cho máy in này" -ForegroundColor Red
             if ($arch -eq 'ARM64') { Write-Host "   - Nhiều hãng chưa có driver ARM64; máy in đời mới thường in được bằng driver chung của Windows (Mopria)" -ForegroundColor Gray }
@@ -119,6 +123,7 @@ function Install-KPOffline {
     $path = Select-KPPackage
     if (-not $path) { return }
     if (-not (Test-Path -LiteralPath $path)) { Write-Host "❌ Không thấy: $path" -ForegroundColor Red; Wait-KATKBack; return }
+    if (-not (Confirm-KPVendorDriverAllowed)) { Wait-KATKBack; return }
     $item = Get-Item -LiteralPath $path
     Initialize-KPDir
     $work = Join-Path $global:KP_Dir ('import-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -218,6 +223,201 @@ function Install-KPOffline {
     }
 }
 
+function Get-KPDeviceQueue($Device) {
+    $port = Get-KPUsbPort $Device
+    if ($port) { return (Get-Printer -ErrorAction SilentlyContinue | Where-Object PortName -eq $port | Select-Object -First 1).Name }
+}
+
+function Get-KPDeviceDriver($Device) {
+    $q = Get-KPDeviceQueue $Device
+    if ($q) { return (Get-KPPrinterExact $q).DriverName }
+    return $null
+}
+
+function Read-KPTestPrint([string]$Queue) {
+    if ((Read-Host "   In một trang thử? (Y = in, Enter = bỏ qua)") -notmatch '^[yY]') { return }
+    $w = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object Name -eq $Queue | Select-Object -First 1
+    $rc = if ($w) { (Invoke-CimMethod -InputObject $w -MethodName PrintTestPage -ErrorAction SilentlyContinue).ReturnValue } else { -1 }
+    if ($rc -eq 0) { Write-Host "   🖨 Đã gửi trang in thử" -ForegroundColor Green } else { Write-Host "   ⚠ Không gửi được trang in thử (mã $rc)" -ForegroundColor Yellow }
+}
+
+function Add-KPNetworkUI($Info) {
+    Write-Host ""
+    Write-Host "▶ $($Info.Name)  ($($Info.IP))" -ForegroundColor Cyan
+    $canIpp = $Info.IppUrl -and (Test-KPIppSupported)
+    $c = '1'
+    if ($canIpp) {
+        Write-Host "   [1] Driver của hãng - đủ tính năng, có thể phải tải" -ForegroundColor White
+        Write-Host "   [2] Driver chung của Windows - nhanh, không tải gì, in cơ bản" -ForegroundColor White
+        Write-Host "   [0] Bỏ qua" -ForegroundColor White
+        $c = Read-Host "   Chọn (Enter = 1)"; if (-not $c) { $c = '1' }
+        if ($c -notin '1', '2') { return }
+    }
+    $queue = $null
+    if ($c -eq '1' -and $Info.Raw -and (Confirm-KPVendorDriverAllowed)) {
+        $drv = Install-KPNetDriver $Info
+        if (-not $drv) {
+            Write-Host "   ⚠ Không tìm được driver $((Get-KPArch).ToUpper()) của hãng cho máy in này" -ForegroundColor Yellow
+            if (-not $canIpp -and $Info.Pcl6) { $drv = 'Microsoft PCL6 Class Driver' } elseif (-not $canIpp -and $Info.Ps) { $drv = 'Microsoft PS Class Driver' }
+            if ($drv) {
+                Write-Host "   Dùng driver chung: $drv" -ForegroundColor Gray
+                if (-not (Test-KPDriver $drv)) { try { Add-PrinterDriver -Name $drv -ErrorAction Stop } catch { Write-Host "   ❌ Windows này không có '$drv'" -ForegroundColor Red; $drv = $null } }
+            }
+        }
+        if ($drv) { try { $queue = Add-KPNetPrinter $Info $drv } catch { Write-Host "   ❌ $($_.Exception.Message)" -ForegroundColor Red } }
+        elseif ($canIpp) { Write-Host "   Chuyển sang driver chung của Windows" -ForegroundColor Gray; $c = '2' }
+    }
+    elseif ($c -eq '1' -and $canIpp) { $c = '2' }
+    if (-not $queue -and $c -eq '2') {
+        Write-Host "   Đang thêm máy in..." -ForegroundColor Gray
+        try { $queue = Add-KPIppPrinter $Info } catch { Write-Host "   ❌ $($_.Exception.Message)" -ForegroundColor Red }
+    }
+    if ($queue) { Write-Host "   ✔ Đã thêm máy in: $queue" -ForegroundColor Green; Read-KPTestPrint $queue; return }
+    Write-Host "   ❌ Chưa thêm được máy in này" -ForegroundColor Red
+    Write-Host "   - Tải driver trên trang của hãng, nạp bằng mục [2], rồi chọn lại máy in ở đây" -ForegroundColor Gray
+}
+
+function Show-KPNetwork {
+    $list = $null
+    while ($true) {
+        Clear-Host
+        Show-KATKHeader "KATK PRINTER - MÁY IN MẠNG / WI-FI"
+        Write-Host ""
+        if ($null -eq $list) { Write-Host "Đang tìm máy in trong mạng (khoảng 10 giây)..." -ForegroundColor Gray; $list = @(Find-KPNetPrinters) }
+        Write-Host "MÁY IN TÌM THẤY ($($list.Count)):" -ForegroundColor Yellow
+        Write-KATKLine
+        $ports = @(Get-PrinterPort -ErrorAction SilentlyContinue | ForEach-Object { $_.PrinterHostAddress })
+        for ($i = 0; $i -lt $list.Count; $i++) {
+            Write-Host ("[{0}] {1}" -f ($i + 1), $list[$i].Name) -ForegroundColor White -NoNewline
+            Write-Host "  $($list[$i].IP)" -ForegroundColor Cyan -NoNewline
+            if ($ports -contains $list[$i].IP) { Write-Host "  ✔ đã thêm" -ForegroundColor Green } else { Write-Host "" }
+        }
+        if ($list.Count -eq 0) {
+            Write-Host "Không thấy máy in nào." -ForegroundColor DarkGray
+            Write-Host "- Máy in phải bật và vào cùng mạng với máy tính này" -ForegroundColor DarkGray
+            Write-Host "- Wi-Fi khách thường chặn các thiết bị thấy nhau" -ForegroundColor DarkGray
+        }
+        Write-Host ""
+        Write-Host "[N] Nhập IP máy in" -ForegroundColor White
+        Write-Host "[R] Tìm lại" -ForegroundColor White
+        Write-Host "[0] Quay lại" -ForegroundColor Red
+        $c = "$(Read-Host "`nChọn")".Trim()
+        if ($c -eq '0') { return }
+        if ($c -match '^[rR]$') { $list = $null; continue }
+        if ($c -match '^[nN]$') {
+            $ip = "$(Read-Host 'IP máy in (vd: 192.168.1.50)')".Trim()
+            $x = $null
+            if (-not $ip) { continue }
+            if (-not [Net.IPAddress]::TryParse($ip, [ref]$x) -or $ip -notmatch '^\d+(\.\d+){3}$') { Write-Host "❌ IP không hợp lệ" -ForegroundColor Red; Start-Sleep 1; continue }
+            $ps = @(9100, 631 | Where-Object { Test-KPTcp $ip $_ })
+            $info = if ($ps.Count) { Get-KPNetPrinterInfo $ip $ps }
+            if (-not $info) { Write-Host "❌ $ip không trả lời như một máy in" -ForegroundColor Red; Wait-KATKBack; continue }
+            Add-KPNetworkUI $info; Wait-KATKBack; continue
+        }
+        $sel = @(Read-KPNumbers $c $list.Count)
+        if ($sel.Count -eq 0) { continue }
+        foreach ($n in $sel) { Add-KPNetworkUI $list[$n - 1] }
+        Wait-KATKBack
+    }
+}
+
+function Show-KPExport {
+    Clear-Host
+    Show-KATKHeader "KATK PRINTER - XUẤT DRIVER"
+    $all = @(Get-Printer -ErrorAction SilentlyContinue | ForEach-Object DriverName | Select-Object -Unique | Where-Object { $_ -notmatch '(?i)Print To PDF|XPS Document|OneNote|Fax|IPP Class Driver' } | Sort-Object)
+    Write-Host ""
+    if ($all.Count -eq 0) { Write-Host "Máy này không có driver máy in nào để xuất." -ForegroundColor Yellow; Wait-KATKBack; return }
+    Write-Host "Đóng gói driver đang dùng thành tệp .zip ra Desktop." -ForegroundColor Gray
+    Write-Host "Trên máy khác: [1] Cài driver > [2] Cài từ gói đã tải, không cần mạng.`n" -ForegroundColor Gray
+    for ($i = 0; $i -lt $all.Count; $i++) { Write-Host "[$($i + 1)] $($all[$i])" -ForegroundColor White }
+    Write-Host ""
+    $c = Read-Host "Nhập số driver cần xuất (vd: 1 2), 0 = quay lại"
+    $out = [Environment]::GetFolderPath('Desktop')
+    $sel = @(Read-KPNumbers $c $all.Count); if ($sel.Count -eq 0) { return }
+    foreach ($n in $sel) {
+        $d = $all[$n - 1]
+        try { $z = Export-KPDriver $d $out; Write-Host "✔ $z  ($([Math]::Round((Get-Item -LiteralPath $z).Length / 1MB, 1)) MB)" -ForegroundColor Green }
+        catch { Write-Host "❌ $($d): $($_.Exception.Message)" -ForegroundColor Red }
+    }
+    Wait-KATKBack
+}
+
+function Show-KPFix {
+    while ($true) {
+        Clear-Host
+        Show-KATKHeader "KATK PRINTER - SỬA LỖI MÁY IN"
+        Write-Host ""
+        Write-Host " [1] Kiểm tra" -ForegroundColor White
+        Write-Host "     Tìm lỗi của máy in và dịch vụ in trên máy này`n" -ForegroundColor DarkGray
+        Write-Host " [2] Xoá lệnh in kẹt" -ForegroundColor White
+        Write-Host "     Dọn hàng đợi và khởi động lại dịch vụ in`n" -ForegroundColor DarkGray
+        Write-Host " [3] Máy in báo Offline / tạm dừng" -ForegroundColor White
+        Write-Host "     Đưa máy in hoạt động trở lại`n" -ForegroundColor DarkGray
+        Write-Host " [4] Lỗi máy in chia sẻ của Windows" -ForegroundColor White
+        Write-Host "     0x0000011b, 0x00000709, 0x00000bcb...`n" -ForegroundColor DarkGray
+        if (Test-KPProtectedPrint) { Write-Host " [5] Tắt chế độ in được bảo vệ" -ForegroundColor White; Write-Host "     Chế độ này đang chặn driver của hãng`n" -ForegroundColor DarkGray }
+        Write-Host " [0] Quay lại" -ForegroundColor Red
+        switch (Read-Host "`nChọn") {
+            '1' {
+                Write-Host ""
+                Write-Host "Đang kiểm tra..." -ForegroundColor Gray
+                $d = @(Get-KPDiag)
+                foreach ($x in $d) {
+                    $m, $col = switch ($x.Level) { 'ok' { '✔', 'Green' } 'warn' { '⚠', 'Yellow' } default { '✖', 'Red' } }
+                    Write-Host "$m $($x.Text)" -ForegroundColor $col
+                    if ($x.Fix) { Write-Host "    → $($x.Fix)" -ForegroundColor Gray }
+                }
+                if (@($d | Where-Object Level -ne 'ok').Count -eq 0) { Write-Host "`nKhông thấy lỗi nào." -ForegroundColor Green }
+                Wait-KATKBack
+            }
+            '2' {
+                $j = @(Get-KPJobs)
+                Write-Host ""
+                if ($j.Count) {
+                    Write-Host "SẼ XOÁ $($j.Count) LỆNH IN (phải in lại từ phần mềm nếu còn cần):" -ForegroundColor Yellow
+                    foreach ($x in @($j | Select-Object -First 20)) { Write-Host "- $($x.Doc)  · $($x.Printer) · $($x.User) · $(if ($x.Time) { $x.Time.ToString('dd/MM HH:mm') })" -ForegroundColor Gray }
+                    if ($j.Count -gt 20) { Write-Host "- ... và $($j.Count - 20) lệnh nữa" -ForegroundColor Gray }
+                }
+                else { Write-Host "Không thấy lệnh in nào, vẫn có thể dọn tệp tạm và khởi động lại dịch vụ in." -ForegroundColor Gray }
+                if ((Read-Host "Y = làm, Enter = Hủy") -match '^[yY]') {
+                    try {
+                        if ((Get-Service Spooler).StartType -eq 'Disabled') { Set-Service Spooler -StartupType Automatic }
+                        if (Clear-KPSpool) { Write-Host "✔ Đã dọn hàng đợi, dịch vụ in đang chạy" -ForegroundColor Green } else { Write-Host "❌ Dịch vụ in chưa chạy lại được, hãy khởi động lại máy" -ForegroundColor Red }
+                    } catch { Write-Host "❌ $($_.Exception.Message)" -ForegroundColor Red }
+                    Wait-KATKBack
+                }
+            }
+            '3' { Write-Host ""; if ((Repair-KPOffline) -eq 0) { Write-Host "Không có máy in nào bị ngoại tuyến hay tạm dừng." -ForegroundColor Gray; Write-Host "Nếu vẫn không in được: tắt bật máy in và kiểm tra cáp / Wi-Fi của máy in" -ForegroundColor Gray }; Wait-KATKBack }
+            '4' { Show-KPShareFix }
+            '5' { if (Test-KPProtectedPrint) { try { Disable-KPProtectedPrint; Write-Host "✔ Đã tắt, giờ cài được driver của hãng" -ForegroundColor Green } catch { Write-Host "❌ $($_.Exception.Message)" -ForegroundColor Red }; Wait-KATKBack } }
+            '0' { return }
+        }
+    }
+}
+
+function Show-KPShareFix {
+    Clear-Host
+    Show-KATKHeader "KATK PRINTER - LỖI MÁY IN CHIA SẺ"
+    $s = Get-KPRpcState
+    Write-Host ""
+    Write-Host "Dành cho máy in chia sẻ kiểu Windows (\\TENMAY\MayIn)." -ForegroundColor Gray
+    Write-Host "Cách gọn hơn: chia sẻ bằng [2] Máy chủ / [3] Máy con của KATK Printer, không gặp các lỗi này.`n" -ForegroundColor Cyan
+    Write-Host " [1] Kết nối kiểu cũ (RPC qua Named Pipes)$(if ($s.Pipe) { '  ✔ đang bật' })" -ForegroundColor White
+    Write-Host "     Cách của Microsoft cho Windows 11 và máy đời cũ. Làm trên CẢ HAI máy`n" -ForegroundColor DarkGray
+    Write-Host " [2] Bỏ yêu cầu mã hoá kết nối in$(if ($s.NoPrivacy) { '  ✔ đang bỏ' })" -ForegroundColor White
+    Write-Host "     Cho lỗi 0x0000011b, làm trên máy CẮM MÁY IN khi cách [1] không được" -ForegroundColor DarkGray
+    Write-Host "     ⚠ Giảm bảo mật (mở lại lỗ hổng CVE-2021-1678), chỉ dùng trong mạng tin cậy`n" -ForegroundColor Yellow
+    Write-Host " [3] Trả về mặc định của Windows`n" -ForegroundColor White
+    Write-Host " [0] Quay lại" -ForegroundColor Red
+    $c = Read-Host "`nChọn"
+    $mode = switch ($c) { '1' { 'Pipe' } '2' { 'NoPrivacy' } '3' { 'Default' } }
+    if (-not $mode) { return }
+    if ($mode -eq 'NoPrivacy' -and (Read-Host "Chắc chắn giảm bảo mật? (Y = có, Enter = Hủy)") -notmatch '^[yY]') { return }
+    try { Set-KPRpc $mode; Write-Host "✔ Xong, đã khởi động lại dịch vụ in. Thử kết nối lại máy in." -ForegroundColor Green }
+    catch { Write-Host "❌ $($_.Exception.Message)" -ForegroundColor Red }
+    Wait-KATKBack
+}
+
 function Show-KPDriverMenu {
     while ($true) {
         Clear-Host
@@ -227,10 +427,16 @@ function Show-KPDriverMenu {
         Write-Host "     Cho máy in đang cắm, cần mạng`n" -ForegroundColor DarkGray
         Write-Host " [2] Cài từ gói đã tải của hãng" -ForegroundColor White
         Write-Host "     Không cần mạng: .exe .msi .zip .cab .7z .rar .inf / thư mục`n" -ForegroundColor DarkGray
+        Write-Host " [3] Máy in mạng / Wi-Fi" -ForegroundColor White
+        Write-Host "     Tìm máy in có sẵn mạng LAN / Wi-Fi và thêm vào máy này`n" -ForegroundColor DarkGray
+        Write-Host " [4] Xuất driver ra tệp .zip" -ForegroundColor White
+        Write-Host "     Để cài cho máy khác không cần mạng`n" -ForegroundColor DarkGray
         Write-Host " [0] Quay lại" -ForegroundColor Red
         switch (Read-Host "`nChọn") {
             '1' { Show-KPAttached }
             '2' { Install-KPOffline }
+            '3' { Show-KPNetwork }
+            '4' { Show-KPExport }
             '0' { return }
         }
     }
@@ -246,6 +452,8 @@ function Show-KPServerStatus {
     if (-not $cfg -or @($cfg.printers).Count -eq 0) { Write-Host "Trạng thái  : chưa chia sẻ máy in nào" -ForegroundColor DarkGray; return }
     $run = Test-KPServerRunning
     Write-Host ("Trạng thái  : " + $(if ($run) { "đang chạy (tự chạy khi khởi động máy)" } else { "chưa chạy - chọn [1] để bật lại" })) -ForegroundColor $(if ($run) { 'Green' } else { 'Red' })
+    $pin = Get-KPPin
+    Write-Host ("Mã kết nối  : " + $(if ($pin) { $pin } else { "không đặt (ai cùng mạng cũng in được)" })) -ForegroundColor $(if ($pin) { 'White' } else { 'DarkGray' })
     Write-Host "Máy in đang chia sẻ:" -ForegroundColor Gray
     foreach ($p in @($cfg.printers)) { Write-Host ("   • {0}  (cổng {1})" -f $p.name, $p.port) -ForegroundColor Gray }
 }
@@ -331,6 +539,34 @@ function Watch-KPClients {
     }
 }
 
+function Set-KPPinUI {
+    Write-Host ""
+    if (-not (Get-KPServerConfig)) { Write-Host "Hãy bật máy chủ trước ([1])." -ForegroundColor Yellow; Wait-KATKBack; return }
+    Write-Host "Máy con phải nhập đúng mã này mới in được." -ForegroundColor Gray
+    Write-Host "⚠ Đổi mã thì mọi máy con đã kết nối phải kết nối lại bằng mã mới" -ForegroundColor Yellow
+    $p = "$(Read-Host 'Mã mới (4-12 chữ số), X = bỏ mã, Enter = Hủy')".Trim()
+    if (-not $p) { return }
+    if ($p -match '^[xX]$') { $p = '' }
+    elseif ($p -notmatch '^\d{4,12}$') { Write-Host "❌ Mã phải có 4-12 chữ số" -ForegroundColor Red; Start-Sleep 2; return }
+    try { Set-KPPin $p; Write-Host $(if ($p) { "✔ Đã đặt mã kết nối" } else { "✔ Đã bỏ mã kết nối" }) -ForegroundColor Green } catch { Write-Host "❌ $($_.Exception.Message)" -ForegroundColor Red }
+    Wait-KATKBack
+}
+
+function Confirm-KPServerPin([string]$Ip, $Info, $Cfg, [string[]]$Mine) {
+    # Máy chủ có đặt mã: hỏi và thử ngay, $false = chưa đúng
+    if (-not $Info.pin) { return $true }
+    if ((Get-KPServerPin $Info.id) -and (Send-KPHello $Cfg $Ip ([int]$Info.ctlPort) $Mine 'keep' $Info.id) -eq 'ok') { return $true }
+    for ($i = 0; $i -lt 3; $i++) {
+        $p = "$(Read-Host 'Máy chủ cần mã kết nối (Enter = Hủy)')".Trim()
+        if (-not $p) { return $false }
+        Save-KPServerPin $Info.id $p
+        $r = Send-KPHello $Cfg $Ip ([int]$Info.ctlPort) $Mine 'keep' $Info.id
+        if ($r -eq 'ok') { return $true }
+        Write-Host $(if ($r -eq 'pin') { "❌ Sai mã kết nối. Xem mã ở máy chủ: KATK Printer > [2] Máy chủ" } else { "❌ Máy chủ không trả lời" }) -ForegroundColor Red
+    }
+    return $false
+}
+
 function Show-KPServer {
     while ($true) {
         Clear-Host
@@ -341,12 +577,14 @@ function Show-KPServer {
         Write-KATKLine
         Write-Host "[1] Chọn máy in chia sẻ / bật máy chủ" -ForegroundColor White
         Write-Host "[2] Theo dõi máy con (tự làm mới)" -ForegroundColor White
-        Write-Host "[3] Tắt chia sẻ trên máy này" -ForegroundColor White
+        Write-Host "[3] Đặt / bỏ mã kết nối" -ForegroundColor White
+        Write-Host "[4] Tắt chia sẻ trên máy này" -ForegroundColor White
         Write-Host "[0] Quay lại" -ForegroundColor Red
         switch (Read-Host "`nChọn") {
             '1' { Select-KPServerPrinters }
             '2' { Watch-KPClients }
-            '3' {
+            '3' { Set-KPPinUI }
+            '4' {
                 Write-Host ""
                 Write-Host "Sẽ tắt chia sẻ:" -ForegroundColor Yellow
                 Write-Host "- Dừng và gỡ tác vụ $($global:KP_SrvTask)" -ForegroundColor Gray
@@ -382,6 +620,9 @@ function Connect-KPServerUI([string]$Ip, $Info) {
     if ($c -eq '0' -or [string]::IsNullOrWhiteSpace($c)) { return }
     $sel = @(Read-KPNumbers $c $ps.Count | ForEach-Object { $ps[$_ - 1] })
     if ($sel.Count -eq 0) { Write-Host "❌ Lựa chọn không hợp lệ" -ForegroundColor Red; Start-Sleep 1; return }
+    Save-KPClientConfig $cfg
+    if (-not (Confirm-KPServerPin $Ip $Info $cfg $mine)) { Wait-KATKBack; return }
+    if (-not (Confirm-KPVendorDriverAllowed)) { Wait-KATKBack; return }
     $res = @(Connect-KPPrinters -ServerIp $Ip -Info $Info -Selected $sel)
     Write-Host ""
     Write-KATKLine
@@ -541,13 +782,15 @@ function Show-KPMenu {
     Write-Host "LỰA CHỌN CÔNG CỤ:" -ForegroundColor Yellow
     Write-KATKLine
     Write-Host " [1] Cài driver máy in" -ForegroundColor White
-    Write-Host "     Tự tìm driver, hoặc cài từ gói đã tải của hãng`n" -ForegroundColor DarkGray
+    Write-Host "     Máy in USB, máy in mạng / Wi-Fi, gói đã tải của hãng`n" -ForegroundColor DarkGray
     Write-Host " [2] Máy chủ - chia sẻ máy in" -ForegroundColor White
     Write-Host "     Chạy trên máy đang cắm máy in`n" -ForegroundColor DarkGray
     Write-Host " [3] Máy con - dùng máy in qua mạng" -ForegroundColor White
     Write-Host "     Tìm máy chủ trong mạng LAN / Wi-Fi và kết nối`n" -ForegroundColor DarkGray
     Write-Host " [4] Xoá máy in" -ForegroundColor White
     Write-Host "     Xoá máy in chỉ định (kèm cổng / driver)`n" -ForegroundColor DarkGray
+    Write-Host " [5] Sửa lỗi máy in" -ForegroundColor White
+    Write-Host "     Lệnh in kẹt, máy in Offline, lỗi máy in chia sẻ`n" -ForegroundColor DarkGray
     Write-KATKBackOption
     Write-KATKLine
 }
@@ -560,6 +803,7 @@ if (-not $global:KATK_PrnNoMenu) {
             '2' { Show-KPServer }
             '3' { Show-KPClient }
             '4' { Show-KPRemove }
+            '5' { Show-KPFix }
             '0' { Exit-KATKModule }
             default { Write-Host "❌ Lựa chọn không hợp lệ!" -ForegroundColor Red; Start-Sleep 1 }
         }

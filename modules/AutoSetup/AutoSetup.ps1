@@ -242,6 +242,48 @@ function Invoke-DisableBitLocker {
     Write-Host ""
 }
 
+function Get-KATKSmartAppControl {
+    # 0 = tắt, 1 = bật, 2 = đánh giá, $null = Windows này không có Smart App Control
+    return (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+}
+
+function Test-KATKSacEnforced {
+    # Chính sách Smart App Control (bật / đánh giá) còn đang áp dụng trong nhân Windows hay không
+    $ci = "$env:SystemRoot\System32\CiTool.exe"
+    if (-not (Test-Path $ci)) { return $false }
+    try {
+        $j = (& $ci -lp -json 2>$null | Out-String) | ConvertFrom-Json
+        return [bool](@($j.Policies) | Where-Object { $_.FriendlyName -like 'VerifiedAndReputableDesktop*' -and $_.IsEnforced })
+    } catch { return $false }
+}
+
+function Invoke-DisableSmartAppControl {
+    $st = Get-KATKSmartAppControl
+    if ($null -eq $st) { Write-Host " ✅ Windows này không có Smart App Control" -ForegroundColor Green; return }
+    if ($st -eq 0 -and -not (Test-KATKSacEnforced)) { Write-Host " ✅ Smart App Control đã tắt sẵn" -ForegroundColor Green; return }
+
+    $name = switch ($st) { 1 { "đang bật" } 2 { "đang ở chế độ đánh giá" } default { "chưa tắt hẳn" } }
+    Write-Host " 📌 Smart App Control $name" -ForegroundColor Yellow
+    Write-Host "   Tính năng này chặn phần mềm chưa có uy tín (Zalo, UniKey, driver...)" -ForegroundColor Gray
+    Write-Host " 🔄 Đang tắt Smart App Control..." -ForegroundColor Yellow
+    try {
+        Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -Name VerifiedAndReputablePolicyState -Value 0 -Type DWord -Force -ErrorAction Stop
+        $ci = "$env:SystemRoot\System32\CiTool.exe"
+        if (Test-Path $ci) { & $ci -r -json 2>$null | Out-Null }
+        for ($i = 0; $i -lt 10 -and (Test-KATKSacEnforced); $i++) { Start-Sleep -Seconds 1 }
+        if ((Get-KATKSmartAppControl) -ne 0) { throw "Windows không cho đổi cài đặt" }
+        if (Test-KATKSacEnforced) { Write-Host " ⚠️ Đã tắt, có hiệu lực sau khi khởi động lại máy" -ForegroundColor Yellow }
+        else { Write-Host " ✅ Đã tắt Smart App Control, có hiệu lực ngay" -ForegroundColor Green }
+        Write-Host "   💡 Microsoft Defender vẫn bảo vệ máy như bình thường" -ForegroundColor Cyan
+        Write-Host "   💡 Bật lại: Windows Security > App & browser control > Smart App Control" -ForegroundColor Cyan
+        Write-Host "      (Windows chưa cập nhật từ 03/2026 phải cài lại Windows mới bật lại được)" -ForegroundColor Gray
+    }
+    catch {
+        Write-Host " ❗ Không tự tắt được: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "   💡 Tắt tay: Windows Security > App & browser control > Smart App Control > Off" -ForegroundColor Yellow
+    }
+}
+
 function Invoke-DesktopIcons {
     function Set-DesktopIcon {
         param([string]$IconName, [string]$RegistryPath, [int]$Value)
@@ -673,6 +715,7 @@ Write-Host " $startTime" -ForegroundColor Cyan
 Show-KATKBox "⚠️  THÔNG BÁO QUAN TRỌNG" -Color Red -TextColor Yellow
 
 Write-Host "   • Công cụ này sẽ thay đổi cấu hình hệ thống của bạn" -ForegroundColor Yellow
+Write-Host "   • Công cụ sẽ tự tắt Smart App Control và BitLocker" -ForegroundColor Yellow
 Write-Host "   • Sao lưu dữ liệu quan trọng trước khi tiếp tục" -ForegroundColor Yellow
 Write-Host "   • Người dùng tự chịu trách nhiệm với các rủi ro phát sinh" -ForegroundColor Yellow
 Write-Host "   • Nhà phát triển không chịu trách nhiệm về mất mát dữ liệu" -ForegroundColor Yellow
@@ -706,6 +749,9 @@ $rootTempDir = "C:\KATK-Tools"
 if (!(Test-Path $rootTempDir)) { New-Item -ItemType Directory -Path $rootTempDir -Force | Out-Null }
 
 Show-KATKBox "✅ Đã xác nhận, bắt đầu quá trình cài đặt..." -Color Green -TextColor Yellow
+
+Show-KATKBox "TẮT SMART APP CONTROL" -Color Cyan -TextColor White
+Invoke-DisableSmartAppControl
 
 Show-KATKBox "CÀI ĐẶT PHẦN MỀM" -Color Cyan -TextColor White
 Invoke-InstallSoftware -RootTempDir $rootTempDir
