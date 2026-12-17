@@ -377,7 +377,7 @@ function global:Get-KATKBugMessage($R) {
     }
 }
 
-$global:KATK_BugExeSha = '92F83D3D2A0850312441354A2B7B7D1A9038A05AA50C9F9C60E67CA8C3D36C26'
+$global:KATK_BugExeSha = 'FA5AB7D5C2ECCB49DE74E85F0F83ED5C3CCCCA397FE8C3EFB33059A21D6C301C'
 
 function global:Get-KATKSha256([byte[]]$Data) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -446,9 +446,10 @@ function global:Open-KATKBugDialog {
             if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }
             Start-Sleep -Milliseconds 250
         }
-        if ($p.HasExited) {
+        if ($p.HasExited -and $p.ExitCode -ne 0) {
             Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue
-            if ($p.ExitCode -ne 0) { Write-KATKLog "Hộp thoại báo lỗi tự đóng, mã $($p.ExitCode)"; return $false }
+            Write-KATKLog "Hộp thoại báo lỗi tự đóng, mã $($p.ExitCode)"
+            return $false
         }
         return $true
     }
