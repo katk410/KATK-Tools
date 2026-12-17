@@ -288,19 +288,9 @@ function global:Get-KATKSystemInfo {
     return ($o -join "`r`n")
 }
 
-function global:New-KATKBugZip([string]$Desc, [int]$MaxEach = 3MB) {
-    Add-Type -AssemblyName System.IO.Compression
-    $ms = New-Object IO.MemoryStream
-    $zip = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Create, $true)
-    $utf8 = New-Object Text.UTF8Encoding($true)
-    $add = {
-        param($name, $text)
-        $e = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
-        $b = $utf8.GetBytes((Protect-KATKText $text))
-        $s = $e.Open(); try { $s.Write($utf8.GetPreamble(), 0, 3); $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
-    }
-    & $add 'mo-ta.txt' ("Mô tả của người dùng:`r`n" + $(if ($Desc) { $Desc } else { '(không ghi)' }) + "`r`n`r`nGửi lúc: " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
-    & $add 'he-thong.txt' (Get-KATKSystemInfo)
+function global:Get-KATKBugFiles([int]$MaxEach = 3MB) {
+    $files = [ordered]@{}
+    $files['he-thong.txt'] = Protect-KATKText (Get-KATKSystemInfo)
     $errs = New-Object Text.StringBuilder
     foreach ($e in @($global:Error | Select-Object -First 60)) {
         try {
@@ -310,13 +300,30 @@ function global:New-KATKBugZip([string]$Desc, [int]$MaxEach = 3MB) {
             [void]$errs.AppendLine()
         } catch { }
     }
-    & $add 'loi-powershell.txt' ("60 lỗi PowerShell gần nhất (mới nhất trước):`r`n`r`n" + $errs.ToString())
+    $files['loi-powershell.txt'] = Protect-KATKText ("60 lỗi PowerShell gần nhất (mới nhất trước):`r`n`r`n" + $errs.ToString())
     if (Test-Path $global:KATK_LogDir) {
         foreach ($f in @(Get-ChildItem $global:KATK_LogDir -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 20)) {
             $t = Read-KATKTail $f.FullName $MaxEach
-            if ($null -ne $t) { & $add ('Logs/' + $f.Name) $t }
+            if ($null -ne $t) { $files['Logs/' + $f.Name] = Protect-KATKText $t }
         }
     }
+    return $files
+}
+
+function global:New-KATKBugZip([string]$Desc, [int]$MaxEach = 3MB) {
+    Add-Type -AssemblyName System.IO.Compression
+    $ms = New-Object IO.MemoryStream
+    $zip = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Create, $true)
+    $utf8 = New-Object Text.UTF8Encoding($true)
+    $add = {
+        param($name, $text)
+        $e = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+        $b = $utf8.GetBytes("$text")
+        $s = $e.Open(); try { $s.Write($utf8.GetPreamble(), 0, 3); $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
+    }
+    & $add 'mo-ta.txt' (Protect-KATKText ("Mô tả của người dùng:`r`n" + $(if ($Desc) { $Desc } else { '(không ghi)' }) + "`r`n`r`nGửi lúc: " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')))
+    $files = Get-KATKBugFiles $MaxEach
+    foreach ($k in $files.Keys) { & $add $k $files[$k] }
     $zip.Dispose()
     return $ms.ToArray()
 }
@@ -370,7 +377,93 @@ function global:Get-KATKBugMessage($R) {
     }
 }
 
+$global:KATK_BugExeSha = '92F83D3D2A0850312441354A2B7B7D1A9038A05AA50C9F9C60E67CA8C3D36C26'
+
+function global:Get-KATKSha256([byte[]]$Data) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return -join ($sha.ComputeHash($Data) | ForEach-Object { $_.ToString('X2') }) } finally { $sha.Dispose() }
+}
+
+function global:Start-KATKBugDownload {
+
+    if ($global:KATK_BugExe -or ($global:KATK_BugTask -and -not $global:KATK_BugTask.IsCompleted)) { return }
+    try {
+        $f = Join-Path $global:KATK_Dir 'BaoLoi\KATKBaoLoi.exe'
+        if (Test-Path -LiteralPath $f) {
+            $b = [IO.File]::ReadAllBytes($f)
+            if ((Get-KATKSha256 $b) -eq $global:KATK_BugExeSha) { $global:KATK_BugExe = $b; return }
+        }
+        $wc = New-Object Net.WebClient
+        $global:KATK_BugTask = $wc.DownloadDataTaskAsync([Uri]"$global:KATK_BaseUrl/modules/BugReport/KATKBaoLoi.exe")
+    } catch { $global:KATK_BugTask = $null }
+}
+
+function global:Get-KATKBugExe {
+
+    if (-not $global:KATK_BugExe) {
+        Start-KATKBugDownload
+        if (-not $global:KATK_BugExe) {
+            try {
+                if ($global:KATK_BugTask -and $global:KATK_BugTask.Wait(15000)) {
+                    $b = $global:KATK_BugTask.Result
+                    if ((Get-KATKSha256 $b) -eq $global:KATK_BugExeSha) { $global:KATK_BugExe = $b }
+                    else { Write-KATKLog 'Hộp thoại báo lỗi: tệp tải về không khớp mã SHA256' }
+                }
+            } catch { Write-KATKLog ('Hộp thoại báo lỗi: không tải được, ' + $_.Exception.GetBaseException().Message) }
+            if ($global:KATK_BugTask -and $global:KATK_BugTask.IsCompleted) { $global:KATK_BugTask = $null }
+        }
+    }
+    if (-not $global:KATK_BugExe) { return $null }
+    $dir = Join-Path $global:KATK_Dir 'BaoLoi'
+    $f = Join-Path $dir 'KATKBaoLoi.exe'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
+    if ((Test-Path -LiteralPath $f) -and (Get-KATKSha256 ([IO.File]::ReadAllBytes($f))) -eq $global:KATK_BugExeSha) { return $f }
+    [IO.File]::WriteAllBytes($f, $global:KATK_BugExe)
+    return $f
+}
+
+function global:Open-KATKBugDialog {
+
+    $data = $null
+    try {
+        $exe = Get-KATKBugExe
+        if (-not $exe) { return $false }
+        $data = Join-Path $global:KATK_Dir ('BaoLoi\goi-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force (Join-Path $data 'Logs') -ErrorAction Stop | Out-Null
+        $log = Join-Path $global:KATK_LogDir 'su-kien.log'
+        $ver = "$global:KATK_Version $global:KATK_Branch".Trim()
+        $p = Start-Process -FilePath $exe -ArgumentList "--dir `"$data`" --device $(Get-KATKDeviceId) --ver `"$ver`" --log `"$log`"" -PassThru -ErrorAction Stop
+        $null = $p.Handle
+        Write-KATKLog 'Mở hộp thoại báo lỗi'
+        $files = Get-KATKBugFiles
+        $utf8 = New-Object Text.UTF8Encoding($true)
+        try {
+            foreach ($k in $files.Keys) { [IO.File]::WriteAllText((Join-Path $data ($k -replace '/', '\')), "$($files[$k])", $utf8) }
+            [IO.File]::WriteAllText((Join-Path $data 'xong.txt'), 'xong')
+        } catch { }
+        for ($i = 0; $i -lt 40 -and -not $p.HasExited; $i++) {
+            $p.Refresh()
+            if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($p.HasExited) {
+            Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue
+            if ($p.ExitCode -ne 0) { Write-KATKLog "Hộp thoại báo lỗi tự đóng, mã $($p.ExitCode)"; return $false }
+        }
+        return $true
+    }
+    catch {
+        Write-KATKLog ('Không mở được hộp thoại báo lỗi: ' + $_.Exception.Message)
+        if ($data) { Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue }
+        return $false
+    }
+}
+
 function global:Show-KATKBugReport {
+    Clear-Host
+    Write-Host ""
+    Write-Host "Đang mở hộp thoại báo lỗi..." -ForegroundColor Cyan
+    if (Open-KATKBugDialog) { return }
     Clear-Host
     Show-KATKHeader "GỬI BÁO LỖI CHO KATK"
     Write-Host ""

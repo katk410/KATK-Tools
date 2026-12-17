@@ -7,13 +7,14 @@ $global:KATK_NextLabel = $null
 
 $global:KATK_BaseUrl = "https://raw.githubusercontent.com/katk410/KATK-Tools/$global:KATK_Branch"
 
-$global:KATK_Version = "3.1"
+$global:KATK_Version = "3.2"
 
 try { Invoke-Expression ((Invoke-RestMethod -Uri "$global:KATK_BaseUrl/core/UI.ps1" -UseBasicParsing -ErrorAction Stop).TrimStart([char]0xFEFF)) }
 catch { Write-Host "❌ Không tải được giao diện KATK: $($_.Exception.Message)" -ForegroundColor Red; return }
 Set-KATKConsoleFont
 if (-not (Test-KATKAdmin)) { [void](Start-KATKElevated); return }
 $global:KATK_InMenu = $true
+Start-KATKBugDownload
 
 $KATK_Modules = [ordered]@{
     '1' = @{ Name = "KATK Setup";                   Desc = "Cài đặt tự động hệ thống cơ bản";                          Path = "modules/AutoSetup/AutoSetup.ps1" }
