@@ -377,7 +377,7 @@ function global:Get-KATKBugMessage($R) {
     }
 }
 
-$global:KATK_BugExeSha = 'FA5AB7D5C2ECCB49DE74E85F0F83ED5C3CCCCA397FE8C3EFB33059A21D6C301C'
+$global:KATK_BugExeSha = '9E033FA9EE0B0BAA1AA186A7F387770EC7DDD023F699DA88A95F3D4EE31A2553'
 
 function global:Get-KATKSha256([byte[]]$Data) {
     $sha = [Security.Cryptography.SHA256]::Create()
