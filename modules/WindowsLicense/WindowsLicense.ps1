@@ -173,7 +173,7 @@ function Show-WindowsInfo {
     $lines = @(
         " Phiên bản:  $($winInfo.Edition)",
         " Build:     $($winInfo.BuildNumber) ($release)",
-        " Phiên bản:  $($winInfo.Version)"
+        " Version:    $($winInfo.Version)"
     )
     $colors = @("Yellow", "White", "White")
 
@@ -580,6 +580,12 @@ do {
 
     $selected = $keyMap[$choice]
     $currentInfo = Get-WindowsEdition
+
+    if ($currentInfo.Edition -eq $selected.Name) {
+        Write-Host "Máy đang là Windows $($selected.Name), không cần chuyển." -ForegroundColor Yellow
+        Wait-Key "Nhấn phím bất kỳ để tiếp tục..."
+        continue
+    }
 
     Write-Host "THÔNG TIN CHUYỂN ĐỔI:" -ForegroundColor Cyan
     Write-Host "──────────────────────────────" -ForegroundColor DarkGray

@@ -339,7 +339,18 @@ function Start-ParallelDownloads {
                 $httpClient = New-Object System.Net.Http.HttpClient
                 $httpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 $httpClient.DefaultRequestHeaders.Add("Accept", "*/*")
-                $response = $httpClient.GetAsync($url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+                $response = $null
+                $lastErr = $null
+                for ($try = 1; $try -le 3 -and -not $response; $try++) {
+                    try { $response = $httpClient.GetAsync($url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult() }
+                    catch {
+                        $lastErr = $_.Exception
+                        while ($lastErr.InnerException) { $lastErr = $lastErr.InnerException }
+                        "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')|0|0|0|Thử lại lần $($try + 1)" | Out-File -FilePath $statusFile -Force
+                        Start-Sleep -Seconds (3 * $try)
+                    }
+                }
+                if (-not $response) { throw "Không kết nối được máy chủ tải ($($lastErr.Message))" }
                 $response.EnsureSuccessStatusCode() | Out-Null
                 $totalBytes = $response.Content.Headers.ContentLength
                 if (-not $totalBytes) { $totalBytes = 0 }
@@ -411,21 +422,15 @@ function Monitor-ParallelDownloads {
         Clear-Host
         foreach ($key in $DownloadJobs.Keys) {
             $item = $DownloadJobs[$key]
+            if ($item.Completed) { continue }
             $statusFile = $item.StatusFile
             if (Test-Path $statusFile) {
                 $content = Get-Content -Path $statusFile -Raw
                 if ($content -match '^([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|(.+)$') {
-                    $status = $matches[5]
-                    $percent = [double]$matches[2]
-                    $transferred = [long]$matches[3]
-                    $total = [long]$matches[4]
-                    $item.Status = $status
-                    $item.Percent = $percent
-                    $item.Transferred = $transferred
-                    $item.Total = $total
-                    if ($status -eq "Hoàn tất") {
-                        $item.Completed = $true
-                    }
+                    $item.Status = $matches[5].Trim()
+                    $item.Percent = [double]$matches[2]
+                    $item.Transferred = [long]$matches[3]
+                    $item.Total = [long]$matches[4]
                 }
             }
         }
@@ -447,12 +452,14 @@ function Monitor-ParallelDownloads {
                     Write-Host "   ❌ LỖI TẢI: $($result.Name) - $($result.Error)" -ForegroundColor Red
                 }
                 $item.Completed = $true
-                $item.Status = "Hoàn tất"
+                $item.Failed = -not $result.Success
+                $item.Status = if ($item.Failed) { "Lỗi tải" } else { "Hoàn tất" }
             } elseif ($item.Job.State -eq 'Failed') {
                 Receive-Job -Job $item.Job | Out-Null
                 Remove-Job -Job $item.Job -Force -ErrorAction SilentlyContinue
                 Write-Host "   ❌ JOB THẤT BẠI: $($item.Software.Name)" -ForegroundColor Red
                 $item.Completed = $true
+                $item.Failed = $true
                 $item.Status = "Lỗi"
             }
         }
@@ -481,7 +488,7 @@ function Monitor-ParallelDownloads {
                 $sizeStr = "".PadRight(20)
             }
             $status = $item.Status
-            $colorStatus = if ($isCompleted) { "Green" } elseif ($status -match "Lỗi") { "Red" } else { "White" }
+            $colorStatus = if ($item.Failed) { "Red" } elseif ($isCompleted) { "Green" } elseif ($status -match "Lỗi") { "Red" } else { "White" }
             $colorPercent = if ($isCompleted) { "Green" } else { "White" }
             $colorSize = if ($isCompleted) { "DarkGray" } else { "White" }
 
@@ -496,7 +503,9 @@ function Monitor-ParallelDownloads {
 
         if ($completedCount -eq $totalJobs) {
             $allDone = $true
-            Write-Host "`n ✅ TẤT CẢ PHẦN MỀM ĐÃ TẢI XONG!" -ForegroundColor Green
+            $failedNames = @($DownloadJobs.Values | Where-Object { $_.Failed } | ForEach-Object { $_.Software.Name })
+            if ($failedNames.Count) { Write-Host "`n ⚠ $($failedNames.Count) phần mềm tải lỗi: $($failedNames -join ', ') - kiểm tra mạng rồi chọn tải lại" -ForegroundColor Yellow }
+            else { Write-Host "`n ✅ TẤT CẢ PHẦN MỀM ĐÃ TẢI XONG!" -ForegroundColor Green }
             break
         }
 
@@ -526,7 +535,8 @@ while ($true) {
     Monitor-ParallelDownloads -DownloadJobs $downloadJobs
 
     Write-Host "`n═════ 🎉 HOÀN TẤT TẢI VÀ KHỞI CHẠY CÀI ĐẶT ═════" -ForegroundColor Green
-    Write-Host " ✅ Đã tải và khởi chạy cài đặt cho $totalSoftware phần mềm" -ForegroundColor Cyan
+    $okCount = @($downloadJobs.Values | Where-Object { -not $_.Failed }).Count
+    Write-Host " ✅ Đã tải và khởi chạy cài đặt cho $okCount/$totalSoftware phần mềm" -ForegroundColor Cyan
     Write-Host " 📁 Phần mềm portable được lưu tại: $portableDir" -ForegroundColor Cyan
     Write-Host "───────────────────────────────────`n" -ForegroundColor Gray
 

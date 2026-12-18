@@ -18,7 +18,7 @@ function Show-OfficeProgress([double]$Downloaded, [double]$Total, [double]$Elaps
     $rate = if ($Speed -gt 1KB) { $Speed } else { $avgSpeed }
     if ($Total -gt 0) {
         $Total = [math]::Max($Total, $Downloaded)
-        $percent = [math]::Min(99, [math]::Floor($Downloaded / $Total * 100))
+        $percent = if ($Downloaded -ge $Total) { 100 } else { [math]::Min(99, [math]::Floor($Downloaded / $Total * 100)) }
         $eta = if ($rate -gt 1KB) { Format-OfficeDuration (($Total - $Downloaded) / $rate) } else { "--:--" }
         $bar = ('█' * [math]::Floor($percent / 5)).PadRight(20, '░')
         $line = " $($spinner[$Tick % 4]) $bar $("$percent%".PadLeft(3))  ·  $(Format-OfficeSize $Downloaded) / $(Format-OfficeSize $Total)  ·  Đã chạy $(Format-OfficeDuration $Elapsed)  ·  $(Format-OfficeSize $Speed)/s  ·  Còn ~$eta"
@@ -174,7 +174,7 @@ function Get-DownloadURL {
 function Get-OfficeImageInfo([System.Net.Http.HttpClient]$Client, [string]$Url) {
     $rq = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Get), $Url
     $rq.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue 0, 0
-    $resp = $Client.SendAsync($rq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+    $resp = $Client.SendAsync($rq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
     try {
         $resp.EnsureSuccessStatusCode() | Out-Null
         $total = 0
@@ -235,7 +235,7 @@ function Save-OfficeImage([string]$Url, [string]$Path) {
             try {
                 $rq = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Get), $Url
                 if ($pos -gt 0) { $rq.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue $pos, $null }
-                $response = $client.SendAsync($rq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+                $response = $client.SendAsync($rq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
                 $response.EnsureSuccessStatusCode() | Out-Null
                 if ($pos -gt 0 -and [int]$response.StatusCode -ne 206) { $pos = 0; $lastPos = 0 }
                 $fileStream.SetLength($pos)
@@ -275,6 +275,7 @@ function Save-OfficeImage([string]$Url, [string]$Path) {
         }
         $fileStream.Close()
         $fileStream = $null
+        if ($total -gt 0) { Show-OfficeProgress $pos $total $sw.Elapsed.TotalSeconds $speed ($tick + 1) }
         Write-Host ""
         Move-Item -LiteralPath $part -Destination $Path -Force
         Remove-Item -LiteralPath $tagFile -Force -ErrorAction SilentlyContinue

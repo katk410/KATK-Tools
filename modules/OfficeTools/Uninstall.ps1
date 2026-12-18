@@ -90,6 +90,19 @@ function Test-KATKRegKey($Root, [string]$Path) {
     return $true
 }
 
+function Remove-KATKRegTreeEach($Root, [string]$Path) {
+    try { $Root.DeleteSubKeyTree($Path, $false); return 0 } catch {}
+    $k = $null
+    try { $k = $Root.OpenSubKey($Path) } catch {}
+    if ($null -eq $k) { return 1 }
+    $subs = $k.GetSubKeyNames()
+    $k.Close()
+    $kept = 0
+    foreach ($s in $subs) { $kept += Remove-KATKRegTreeEach $Root "$Path\$s" }
+    if ($kept -eq 0) { try { $Root.DeleteSubKey($Path, $false) } catch { $kept++ } }
+    return $kept
+}
+
 function Remove-KATKRegKey($Root, [string]$Path) {
     if (-not (Test-KATKRegKey $Root $Path)) { return }
     try {
@@ -98,8 +111,17 @@ function Remove-KATKRegKey($Root, [string]$Path) {
         Write-KATKUnLog "REG   $($Root.Name)\$Path"
     }
     catch {
-        $st.Fail++
-        Write-KATKUnLog "LOI   $($Root.Name)\$Path : $($_.Exception.Message)"
+        $ex = $_.Exception
+        while ($ex.InnerException) { $ex = $ex.InnerException }
+        if ($ex -is [UnauthorizedAccessException] -or $ex -is [System.Security.SecurityException]) {
+            $kept = Remove-KATKRegTreeEach $Root $Path
+            $st.Reg++
+            Write-KATKUnLog "REG   $($Root.Name)\$Path (giu lai $kept khoa cua Windows, khong co quyen xoa)"
+        }
+        else {
+            $st.Fail++
+            Write-KATKUnLog "LOI   $($Root.Name)\$Path : $($ex.Message)"
+        }
     }
 }
 

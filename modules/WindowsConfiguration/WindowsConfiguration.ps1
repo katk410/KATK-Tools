@@ -260,7 +260,7 @@ function Remove-McAfee {
     }
 
     if (-not $found) {
-        return [PSCustomObject]@{ Status = "Warning"; Message = "Không tìm thấy McAfee trong Registry" }
+        return [PSCustomObject]@{ Status = "Success"; Message = "Máy không có McAfee, không cần gỡ" }
     }
 
     foreach ($cmd in $uninstallEntries) {

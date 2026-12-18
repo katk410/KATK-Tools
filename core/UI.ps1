@@ -1,5 +1,16 @@
 $global:KATK_Author = "DEV BY KATK"
 
+function global:Read-Host {
+    param([Parameter(Position = 0)][object]$Prompt, [switch]$AsSecureString)
+    if ($AsSecureString) {
+        if ($PSBoundParameters.ContainsKey('Prompt')) { return Microsoft.PowerShell.Utility\Read-Host -Prompt $Prompt -AsSecureString }
+        return Microsoft.PowerShell.Utility\Read-Host -AsSecureString
+    }
+    $r = if ($PSBoundParameters.ContainsKey('Prompt')) { Microsoft.PowerShell.Utility\Read-Host -Prompt $Prompt } else { Microsoft.PowerShell.Utility\Read-Host }
+    if ($r -is [string]) { return $r.Trim() }
+    return $r
+}
+
 function global:Show-KATKHeader {
     param(
         [string]$Title,
@@ -83,7 +94,7 @@ function global:Exit-KATKModule {
 function global:Wait-KATKBack {
     Write-Host ""
     Write-KATKLine
-    if ($global:KATK_InMenu) { Write-Host "Nhấn phím bất kỳ để quay lại menu chính..." -ForegroundColor Gray }
+    if ($global:KATK_InMenu) { Write-Host "Nhấn phím bất kỳ để quay lại..." -ForegroundColor Gray }
     else { Write-Host "Nhấn phím bất kỳ để thoát..." -ForegroundColor Gray }
     try { $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown") } catch { $null = Read-Host }
 }

@@ -7,7 +7,7 @@ $global:KATK_NextLabel = $null
 
 $global:KATK_BaseUrl = "https://raw.githubusercontent.com/katk410/KATK-Tools/$global:KATK_Branch"
 
-$global:KATK_Version = "3.2"
+$global:KATK_Version = "3.3"
 
 try { Invoke-Expression ((Invoke-RestMethod -Uri "$global:KATK_BaseUrl/core/UI.ps1" -UseBasicParsing -ErrorAction Stop).TrimStart([char]0xFEFF)) }
 catch { Write-Host "❌ Không tải được giao diện KATK: $($_.Exception.Message)" -ForegroundColor Red; return }
@@ -112,7 +112,7 @@ do {
 
     Show-KATKMenu
 
-    $choice = Read-Host "`nNhập lựa chọn và nhấn Enter (0-$($KATK_Modules.Count), B = báo lỗi)"
+    $choice = "$(Read-Host "`nNhập lựa chọn và nhấn Enter (0-$($KATK_Modules.Count), B = báo lỗi)")".Trim()
 
     $continue = Execute-Choice $choice
 

@@ -711,6 +711,7 @@ function Show-KPRemove {
     $sel = @(Read-KPNumbers $c $all.Count | ForEach-Object { $all[$_ - 1] })
     if ($sel.Count -eq 0) { Write-Host "❌ Lựa chọn không hợp lệ" -ForegroundColor Red; Start-Sleep 1; return }
     $delDrv = (Read-Host "Xoá luôn driver nếu không còn máy in nào dùng? (Y = có, Enter = không)") -match '^[yY]'
+    $keepDrv = '(?i)^(Microsoft .*(Class Driver|Print To PDF|XPS Document Writer.*|Point and Print.*)|Universal Print Class Driver|Microsoft Shared Fax Driver|Send to Microsoft OneNote.*)$'
     $srv = Get-KPServerConfig
     $sharedNames = @(if ($srv) { @($srv.printers) | ForEach-Object { $_.name } })
     $others = @($all | Where-Object { $sel.Name -notcontains $_.Name })
@@ -722,7 +723,7 @@ function Show-KPRemove {
         if ($p.PortName -like 'KATK_*' -or $p.PortName -match '^\d{1,3}(\.\d{1,3}){3}' -or $p.PortName -like 'IP_*') {
             if (-not ($others | Where-Object PortName -eq $p.PortName)) { Write-Host "  · cổng $($p.PortName)" -ForegroundColor Gray }
         }
-        if ($delDrv -and $shownDrv -notcontains $p.DriverName -and -not ($others | Where-Object DriverName -eq $p.DriverName)) { $shownDrv += $p.DriverName; Write-Host "  · driver $($p.DriverName)" -ForegroundColor Gray }
+        if ($delDrv -and $shownDrv -notcontains $p.DriverName -and -not ($others | Where-Object DriverName -eq $p.DriverName)) { $shownDrv += $p.DriverName; if ($p.DriverName -match $keepDrv) { Write-Host "  · giữ driver $($p.DriverName) (có sẵn của Windows)" -ForegroundColor DarkGray } else { Write-Host "  · driver $($p.DriverName)" -ForegroundColor Gray } }
         if ($sharedNames -contains $p.Name) { Write-Host "  · ngừng chia sẻ cho máy con" -ForegroundColor Gray }
     }
     Write-Host ""
@@ -751,7 +752,7 @@ function Show-KPRemove {
     if ($delDrv -and (Wait-KPSpooler)) {
         $still = @(Get-Printer -ErrorAction SilentlyContinue)
         $restarted = $false
-        foreach ($dn in @($sel.DriverName | Select-Object -Unique | Where-Object { $still.DriverName -notcontains $_ })) {
+        foreach ($dn in @($sel.DriverName | Select-Object -Unique | Where-Object { $still.DriverName -notcontains $_ -and $_ -notmatch $keepDrv })) {
             for ($try = 1; $try -le 4; $try++) {
                 try { Remove-PrinterDriver -InputObject (Get-KPDriverExact $dn) -RemoveFromDriverStore -ErrorAction Stop; Write-Host "✔ Đã xoá driver $dn" -ForegroundColor Green; break }
                 catch {

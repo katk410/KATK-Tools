@@ -286,18 +286,18 @@ function Invoke-DisableSmartAppControl {
 
 function Invoke-DesktopIcons {
     function Set-DesktopIcon {
-        param([string]$IconName, [string]$RegistryPath, [int]$Value)
+        param([string]$IconName, [string]$RegistryPath, [int]$Value, [string]$Label)
         try {
             $currentValue = Get-ItemProperty -Path $RegistryPath -Name $IconName -ErrorAction SilentlyContinue
             if ($currentValue.$IconName -ne $Value) {
                 Set-ItemProperty -Path $RegistryPath -Name $IconName -Value $Value -ErrorAction Stop
-                Write-Host " ✅ Đã thêm $IconName ra màn hình Desktop" -ForegroundColor Green
+                Write-Host " ✅ Đã thêm $Label ra màn hình Desktop" -ForegroundColor Green
             } else {
-                Write-Host " ℹ️ $IconName đã có sẵn trên màn hình desktop" -ForegroundColor Blue
+                Write-Host " ℹ️ $Label đã có sẵn trên màn hình desktop" -ForegroundColor Blue
             }
         }
         catch {
-            Write-Host " ❗ Lỗi ${IconName}: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host " ❗ Lỗi ${Label}: $($_.Exception.Message)" -ForegroundColor Red
         }
     }
 
@@ -309,7 +309,7 @@ function Invoke-DesktopIcons {
 
             if (Test-Path $shortcutPath) {
                 Write-Host " ℹ️ $DisplayName đã có sẵn trên desktop" -ForegroundColor Blue
-                return
+                return $true
             }
 
             $officePaths = @(
@@ -353,12 +353,15 @@ function Invoke-DesktopIcons {
                 $Shortcut.Save()
 
                 Write-Host " ✅ Đã thêm $DisplayName ra màn hình desktop" -ForegroundColor Green
+                return $true
             } else {
                 Write-Host " ⚠️ Không tìm thấy $AppName trên hệ thống" -ForegroundColor Yellow
+                return $false
             }
         }
         catch {
-            Write-Host " ❗ Lỗi khi tạo shortcut cho {$DisplayName}: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host " ❗ Lỗi khi tạo shortcut cho ${DisplayName}: $($_.Exception.Message)" -ForegroundColor Red
+            return $false
         }
     }
 
@@ -371,20 +374,21 @@ function Invoke-DesktopIcons {
         }
 
         Write-Host "`n🖥️ Đang thêm biểu tượng hệ thống..." -ForegroundColor Yellow
-        Set-DesktopIcon -IconName "{20D04FE0-3AEA-1069-A2D8-08002B30309D}" -RegistryPath $registryPath -Value 0
-        Set-DesktopIcon -IconName "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}" -RegistryPath $registryPath -Value 0
+        Set-DesktopIcon -IconName "{20D04FE0-3AEA-1069-A2D8-08002B30309D}" -RegistryPath $registryPath -Value 0 -Label "This PC"
+        Set-DesktopIcon -IconName "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}" -RegistryPath $registryPath -Value 0 -Label "Control Panel"
 
         Write-Host "`n📊 Đang thêm ứng dụng Office..." -ForegroundColor Yellow
-        Create-OfficeShortcut -AppName "Word" -ExecutableName "WINWORD.EXE" -DisplayName "Microsoft Word"
-        Create-OfficeShortcut -AppName "Excel" -ExecutableName "EXCEL.EXE" -DisplayName "Microsoft Excel"
-        Create-OfficeShortcut -AppName "PowerPoint" -ExecutableName "POWERPNT.EXE" -DisplayName "Microsoft PowerPoint"
+        $added = @("This PC", "Control Panel")
+        if (Create-OfficeShortcut -AppName "Word" -ExecutableName "WINWORD.EXE" -DisplayName "Microsoft Word") { $added += "Word" }
+        if (Create-OfficeShortcut -AppName "Excel" -ExecutableName "EXCEL.EXE" -DisplayName "Microsoft Excel") { $added += "Excel" }
+        if (Create-OfficeShortcut -AppName "PowerPoint" -ExecutableName "POWERPNT.EXE" -DisplayName "Microsoft PowerPoint") { $added += "PowerPoint" }
 
         Write-Host "`n🔄 Đang làm mới màn hình desktop..." -ForegroundColor Yellow
         Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 3
 
         Write-Host "`n ✅ THIẾT LẬP DESKTOP ICON THÀNH CÔNG!" -ForegroundColor Green
-        Write-Host " 📋 Đã thêm: This PC, Control Panel, Word, Excel, PowerPoint" -ForegroundColor Cyan
+        Write-Host " 📋 Đã thêm: $($added -join ', ')" -ForegroundColor Cyan
     }
     catch {
         Write-Host " ❗ Lỗi thiết lập desktop icons: $($_.Exception.Message)" -ForegroundColor Red
@@ -420,13 +424,14 @@ function Invoke-PartitionDrive {
             return
         }
 
+        $maxSize = [math]::Floor($cDriveFreeSpaceGB - 10)
         $suggestedSize = [math]::Min(300, [math]::Round($cDriveFreeSpaceGB * 0.8))
-        $suggestedSize = [math]::Max($suggestedSize, 20)
+        $suggestedSize = [math]::Min([math]::Max($suggestedSize, 20), $maxSize)
 
         do {
             Write-Host "`n 💾 NHẬP DUNG LƯỢNG CHO PHÂN VÙNG MỚI" -ForegroundColor Cyan
             Write-Host "   📏 Đề xuất: $suggestedSize GB" -ForegroundColor Green
-            Write-Host "   📏 Tối đa: $([math]::Round($cDriveFreeSpaceGB - 10)) GB" -ForegroundColor Gray
+            Write-Host "   📏 Tối đa: $maxSize GB" -ForegroundColor Gray
             Write-Host "   ❗ Nên giữ lại cho Phân vùng C: tối thiểu 150GB để hệ thống hoạt động ổn định!"
             Write-Host "   ⏩ Nhập 0 để bỏ qua" -ForegroundColor Gray
             $inputSize = Read-Host "   ➡️ Dung lượng (GB)"
@@ -440,7 +445,7 @@ function Invoke-PartitionDrive {
             $isValid = [double]::TryParse($inputSize, [ref]$sizeGB)
 
             if (-not $isValid -or $sizeGB -le 0) {
-                Write-Host " ❗ Vui lòng ký tự hợp lệ" -ForegroundColor Red
+                Write-Host " ❗ Vui lòng nhập số hợp lệ" -ForegroundColor Red
                 continue
             }
 
@@ -449,7 +454,7 @@ function Invoke-PartitionDrive {
                 continue
             }
 
-            if ($sizeGB -gt ($cDriveFreeSpaceGB - 10)) {
+            if ($sizeGB -gt $maxSize) {
                 Write-Host " ❗ Vượt quá dung lượng khả dụng!" -ForegroundColor Red
                 continue
             }
@@ -462,8 +467,9 @@ function Invoke-PartitionDrive {
 
         $shrinkSizeMB = [int]($sizeGB * 1024)
         $targetLetter = "D"
-        if ($dDrive) {
-            $usedLetters = (Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter }) | ForEach-Object { $_.DriveLetter }
+        $usedLetters = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { [string]$_.DriveLetter })
+        $usedLetters += @(Get-CimInstance -ClassName Win32_LogicalDisk -ErrorAction SilentlyContinue | ForEach-Object { ([string]$_.DeviceID).Substring(0, 1) })
+        if ($dDrive -or ($usedLetters -contains "D")) {
             $candidate = "E"
             while ($candidate -le "Z") {
                 if ($usedLetters -notcontains $candidate) {
@@ -490,7 +496,16 @@ exit
 
         $diskpartScript | diskpart | Out-Null
 
-        if (Get-Partition -DriveLetter $targetLetter -ErrorAction SilentlyContinue) {
+        if (-not (Get-Partition -DriveLetter $targetLetter -ErrorAction SilentlyContinue)) {
+            $cDisk = (Get-Partition -DriveLetter C -ErrorAction SilentlyContinue).DiskNumber
+            $orphan = Get-Partition -DiskNumber $cDisk -ErrorAction SilentlyContinue | Where-Object { -not $_.DriveLetter -and $_.Type -eq 'Basic' } |
+                Where-Object { ($_ | Get-Volume -ErrorAction SilentlyContinue).FileSystemLabel -eq 'Data' } | Select-Object -Last 1
+            if ($orphan) {
+                try { $orphan | Set-Partition -NewDriveLetter $targetLetter -ErrorAction Stop } catch { try { $orphan | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction Stop; $targetLetter = [string](Get-Partition -DiskNumber $orphan.DiskNumber -PartitionNumber $orphan.PartitionNumber).DriveLetter } catch { } }
+            }
+        }
+
+        if ($targetLetter -and (Get-Partition -DriveLetter $targetLetter -ErrorAction SilentlyContinue)) {
             $newPart = Get-Partition -DriveLetter $targetLetter
             $newSizeGB = [math]::Round($newPart.Size / 1GB, 2)
 
@@ -518,7 +533,7 @@ function Invoke-SetDefaultSavePath {
             if ($dt -eq 3) {
                 $driveLetter = "D"
             } else {
-                Write-Host "`n ❌ Phân vùng D: đang là USB/Removable, không thể đặt vị trí lưu mặc định." -ForegroundColor Red
+                Write-Host "`n ❌ Ổ D: không phải ổ cứng (USB / thẻ nhớ / ổ đĩa CD), không thể đặt vị trí lưu mặc định." -ForegroundColor Red
                 return
             }
         } else {
@@ -613,7 +628,7 @@ if ($ramModules) {
     foreach ($stick in $ramModules) {
         $size = [math]::Round($stick.Capacity / 1GB)
         $speed = $stick.Speed
-        $ramDetail += "$size GB $speed MHz"
+        $ramDetail += if ($speed) { "$size GB $speed MHz" } else { "$size GB" }
     }
 }
 Write-Host " • RAM:" -ForegroundColor White -NoNewline
