@@ -1,5 +1,3 @@
-Add-Type -AssemblyName System.Net.Http
-
 function Format-OfficeSize([double]$Bytes) {
     if ($Bytes -ge 1GB) { return "{0:N2} GB" -f ($Bytes / 1GB) }
     if ($Bytes -ge 1MB) { return "{0:N1} MB" -f ($Bytes / 1MB) }
@@ -12,9 +10,9 @@ function Format-OfficeDuration([double]$Seconds) {
     return "{0:D2}:{1:D2}" -f $t.Minutes, $t.Seconds
 }
 
-function Show-OfficeProgress([double]$Downloaded, [double]$Total, [double]$Elapsed, [double]$Speed, [int]$Tick) {
+function Show-OfficeProgress([double]$Downloaded, [double]$Total, [double]$Elapsed, [double]$Speed, [int]$Tick, [double]$Start = 0) {
     $spinner = '|', '/', '-', '\'
-    $avgSpeed = if ($Elapsed -gt 0) { $Downloaded / $Elapsed } else { 0 }
+    $avgSpeed = if ($Elapsed -gt 0) { ($Downloaded - $Start) / $Elapsed } else { 0 }
     $rate = if ($Speed -gt 1KB) { $Speed } else { $avgSpeed }
     if ($Total -gt 0) {
         $Total = [math]::Max($Total, $Downloaded)
@@ -171,114 +169,262 @@ function Get-DownloadURL {
     return "$baseUrl/$langCode/$productID.img"
 }
 
-function Get-OfficeImageInfo([System.Net.Http.HttpClient]$Client, [string]$Url) {
-    $rq = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Get), $Url
-    $rq.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue 0, 0
-    $resp = $Client.SendAsync($rq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-    try {
-        $resp.EnsureSuccessStatusCode() | Out-Null
-        $total = 0
-        if ($resp.Content.Headers.ContentRange -and $resp.Content.Headers.ContentRange.Length) { $total = [long]$resp.Content.Headers.ContentRange.Length }
-        elseif ($resp.Content.Headers.ContentLength) { $total = [long]$resp.Content.Headers.ContentLength }
-        $etag = if ($resp.Headers.ETag) { $resp.Headers.ETag.Tag } else { "" }
-        return @{ Total = $total; ETag = $etag; Range = ([int]$resp.StatusCode -eq 206) }
+function Get-OfficeServers {
+    return @("https://officecdn-microsoft-com.akamaized.net", "https://officecdn.microsoft.com")
+}
+
+function Get-OfficeResponse([string]$Url, [long]$From, [long]$To = -1) {
+    $rq = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($Url)
+    $rq.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    $rq.Accept = "*/*"
+    $rq.Timeout = 30000
+    $rq.ReadWriteTimeout = 30000
+    $rq.KeepAlive = $false
+    if ($To -ge 0) { $rq.AddRange($From, $To) } else { $rq.AddRange($From) }
+    return $rq.GetResponse()
+}
+
+function Get-OfficeRangeTotal($Response) {
+    if ([int]$Response.StatusCode -eq 206 -and "$($Response.Headers['Content-Range'])" -match '/(\d+)\s*$') { return [long]$Matches[1] }
+    if ($Response.ContentLength -gt 0) { return [long]$Response.ContentLength }
+    return [long]0
+}
+
+function Get-OfficeDownloadError([Exception]$Exception) {
+    $web = $Exception
+    while ($web -and $web -isnot [System.Net.WebException]) { $web = $web.InnerException }
+    $detail = $Exception.GetBaseException().Message
+    if ($web -and $web.Response -is [System.Net.HttpWebResponse]) {
+        $code = [int]$web.Response.StatusCode
+        $detail = "$code $($web.Response.StatusDescription)"
+        $web.Response.Dispose()
+        if ($code -eq 429 -or $code -ge 500) { return @{ Kind = "busy"; Text = "Máy chủ Microsoft đang quá tải"; Detail = $detail } }
+        return @{ Kind = "refused"; Text = "Máy chủ Microsoft từ chối"; Detail = $detail }
     }
-    finally { $resp.Dispose() }
+    if ($web -and $web.Status -eq [System.Net.WebExceptionStatus]::NameResolutionFailure) { return @{ Kind = "network"; Text = "Không tìm thấy máy chủ tải (lỗi DNS hoặc mất mạng)"; Detail = $detail } }
+    if ($web -and $web.Status -eq [System.Net.WebExceptionStatus]::Timeout) { return @{ Kind = "network"; Text = "Máy chủ tải không trả lời"; Detail = $detail } }
+    return @{ Kind = "network"; Text = "Kết nối tới máy chủ tải bị ngắt"; Detail = $detail }
+}
+
+function Get-OfficeGiveUpText([hashtable]$E) {
+    $hint = switch ($E.Kind) {
+        "busy" { "Lỗi phía Microsoft, không phải do mạng của máy. Hãy thử lại sau 15-30 phút." }
+        "refused" { "Tệp này có thể đã bị Microsoft gỡ. Hãy chọn phiên bản hoặc ngôn ngữ khác." }
+        default { "Hãy kiểm tra Wi-Fi / dây mạng rồi thử lại." }
+    }
+    return "$($E.Text) ($($E.Detail)). $hint"
+}
+
+function Get-OfficeStallSeconds { return 180 }
+
+function Get-OfficeImageInfo([string[]]$Urls) {
+    $limit = [System.Diagnostics.Stopwatch]::StartNew()
+    $fails = 0
+    while ($true) {
+        $refused = 0
+        foreach ($u in $Urls) {
+            $response = $null
+            try {
+                $response = Get-OfficeResponse $u 0 0
+                return @{ Total = (Get-OfficeRangeTotal $response); ETag = "$($response.Headers['ETag'])"; Range = ([int]$response.StatusCode -eq 206) }
+            }
+            catch {
+                $e = Get-OfficeDownloadError $_.Exception
+                if ($e.Kind -eq "refused") { $refused++ }
+            }
+            finally { if ($response) { $response.Dispose() } }
+        }
+        $fails++
+        if ($refused -eq $Urls.Count -or $limit.Elapsed.TotalSeconds -ge (Get-OfficeStallSeconds)) { throw (Get-OfficeGiveUpText $e) }
+        $wait = [math]::Min(30, 5 * $fails)
+        Write-Host "⚠ $($e.Text) ($($e.Detail)), thử lại sau $wait giây..." -ForegroundColor Yellow
+        Start-Sleep -Seconds $wait
+    }
+}
+
+$script:OfficeWorker = {
+    param($S, [int]$Id)
+    $buffer = New-Object byte[] 131072
+    $server = $Id % $S.Urls.Count
+    $fails = 0
+    $file = $null
+    try { $file = New-Object System.IO.FileStream $S.Part, ([System.IO.FileMode]::Open), ([System.IO.FileAccess]::Write), ([System.IO.FileShare]::ReadWrite) }
+    catch { $S.DiskError = $_.Exception.GetBaseException().Message; return }
+    try {
+        while (-not $S.Stop) {
+            $job = $null
+            if (-not $S.Queue.TryDequeue([ref]$job)) {
+                if ($S.Left -le 0) { break }
+                Start-Sleep -Milliseconds 200
+                continue
+            }
+            $index = $job[0]; $done = $job[1]
+            $from = $index * $S.Chunk
+            $size = [math]::Min($S.Chunk, $S.Total - $from)
+            $rq = $null; $response = $null; $stream = $null; $bad = $false; $slow = $false
+            try {
+                $rq = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($S.Urls[$server])
+                $rq.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+                $rq.Accept = "*/*"
+                $rq.Timeout = 20000
+                $rq.ReadWriteTimeout = 15000
+                $rq.KeepAlive = $false
+                $rq.AddRange([long]($from + $done), [long]($from + $size - 1))
+                $S.Requests[$Id] = $rq
+                $response = $rq.GetResponse()
+                if ([int]$response.StatusCode -ne 206 -or "$($response.Headers['ETag'])" -ne $S.ETag) { throw "Máy chủ này đang giữ bản khác của tệp" }
+                $stream = $response.GetResponseStream()
+                $file.Position = $from + $done
+                $clock = [System.Diagnostics.Stopwatch]::StartNew(); $mark = $done
+                while ($done -lt $size -and -not $S.Stop) {
+                    $read = $stream.Read($buffer, 0, [int][math]::Min($buffer.Length, $size - $done))
+                    if ($read -le 0) { throw "Máy chủ ngắt giữa chừng" }
+                    try { $file.Write($buffer, 0, $read) } catch { $S.DiskError = $_.Exception.GetBaseException().Message; $S.Stop = $true; return }
+                    $done += $read
+                    $S.Got[$Id] += $read
+                    if ($clock.Elapsed.TotalSeconds -ge 8) {
+                        $rate = ($done - $mark) / $clock.Elapsed.TotalSeconds
+                        if ($rate -lt 120KB -and $rate * 16 -lt $S.Peak) { $slow = $true; break }
+                        $clock.Restart(); $mark = $done
+                    }
+                }
+                $fails = 0
+            }
+            catch { $bad = $true; $S.LastError = $_.Exception }
+            finally {
+                if ($rq) { try { $rq.Abort() } catch { } }
+                if ($response) { try { $response.Dispose() } catch { } }
+                $S.Requests[$Id] = $null
+            }
+            if ($done -ge $size) {
+                try { $file.Flush() } catch { $S.DiskError = $_.Exception.GetBaseException().Message; $S.Stop = $true; return }
+                $S.Done[$index] = $true
+                continue
+            }
+            $S.Queue.Enqueue([long[]]($index, $done))
+            if ($bad -or $slow) { $server = ($server + 1) % $S.Urls.Count }
+            if ($bad) {
+                $fails++
+                $until = [DateTime]::UtcNow.AddSeconds([math]::Min(10, $fails))
+                while (-not $S.Stop -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 250 }
+            }
+        }
+    }
+    finally { $file.Dispose() }
 }
 
 function Save-OfficeImage([string]$Url, [string]$Path) {
     $part = "$Path.part"
-    $tagFile = "$Path.etag"
+    $mapFile = "$Path.etag"
     New-Item -ItemType Directory -Path (Split-Path $Path -Parent) -Force | Out-Null
-    foreach ($p in $Path, $part) {
-        if (Test-Path -LiteralPath $p) { try { Dismount-DiskImage -ImagePath $p -ErrorAction Stop | Out-Null } catch { } }
-    }
+    if (Test-Path -LiteralPath $Path) { try { Dismount-DiskImage -ImagePath $Path -ErrorAction Stop | Out-Null } catch { } }
 
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
-    $client = New-Object System.Net.Http.HttpClient
-    $client.Timeout = [TimeSpan]::FromMinutes(2)
-    $client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-    $client.DefaultRequestHeaders.Add("Accept", "*/*")
-    $fileStream = $null
+    if ([System.Net.ServicePointManager]::DefaultConnectionLimit -lt 32) { [System.Net.ServicePointManager]::DefaultConnectionLimit = 32 }
+    $filePart = ([Uri]$Url).PathAndQuery
+    $urls = @(Get-OfficeServers | ForEach-Object { $_.TrimEnd('/') + $filePart })
+    $pool = $null
+    $workers = @()
+    $state = $null
     try {
-        $info = Get-OfficeImageInfo $client $Url
-        $total = $info.Total
+        $info = Get-OfficeImageInfo $urls
+        $total = [long]$info.Total
+        if (-not $info.Range -or $total -le 0) { throw "Máy chủ tải không cho biết dung lượng tệp. Hãy thử lại sau." }
 
         if (Test-Path -LiteralPath $Path) {
-            if ($total -gt 0 -and (Get-Item -LiteralPath $Path).Length -eq $total) {
+            if ((Get-Item -LiteralPath $Path).Length -eq $total) {
                 Write-Host "✔ Đã có sẵn file tải lần trước, bỏ qua bước tải." -ForegroundColor Green
                 return $true
             }
             Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
         }
 
-        $oldTag = if (Test-Path -LiteralPath $tagFile) { (Get-Content -LiteralPath $tagFile -Raw).Trim() } else { "" }
-        if ((Test-Path -LiteralPath $part) -and (-not $info.Range -or -not $info.ETag -or $oldTag -ne $info.ETag)) {
-            Remove-Item -LiteralPath $part -Force -ErrorAction Stop
+        $chunk = [long]8MB
+        $count = [int][math]::Ceiling($total / $chunk)
+        $have = New-Object bool[] $count
+        if (Test-Path -LiteralPath $part) {
+            $map = @(if (Test-Path -LiteralPath $mapFile) { Get-Content -LiteralPath $mapFile })
+            $size = (Get-Item -LiteralPath $part).Length
+            if ($info.ETag -and $map.Count -ge 1 -and "$($map[0])".Trim() -eq $info.ETag -and $size -le $total) {
+                if ($map.Count -ge 3 -and "$($map[1])" -eq "$total|$chunk" -and $size -eq $total) { foreach ($i in "$($map[2])".Split(',')) { if ($i -match '^\d+$' -and [int]$i -lt $count) { $have[[int]$i] = $true } } }
+                elseif ($map.Count -eq 1) { for ($i = 0; ($i + 1) * $chunk -le $size -and $i -lt $count; $i++) { $have[$i] = $true } }
+            }
+            else { Remove-Item -LiteralPath $part -Force -ErrorAction Stop }
         }
-        Set-Content -LiteralPath $tagFile -Value $info.ETag -Encoding ASCII
 
-        $fileStream = New-Object System.IO.FileStream $part, ([System.IO.FileMode]::OpenOrCreate), ([System.IO.FileAccess]::Write), ([System.IO.FileShare]::Read)
-        $pos = $fileStream.Length
-        if ($total -gt 0 -and $pos -gt $total) { $fileStream.SetLength(0); $pos = 0 }
-        if ($pos -gt 0) { Write-Host "→ Tải tiếp từ lần trước (đã có $(Format-OfficeSize $pos))" -ForegroundColor Gray }
+        $drive = New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($Path))
+        $need = $total - $(if (Test-Path -LiteralPath $part) { (Get-Item -LiteralPath $part).Length } else { 0 })
+        if ($drive.AvailableFreeSpace -lt $need + 200MB) { throw "Ổ $($drive.Name) không đủ chỗ: cần thêm $(Format-OfficeSize ($need + 200MB)), chỉ còn trống $(Format-OfficeSize $drive.AvailableFreeSpace)." }
+        $fs = New-Object System.IO.FileStream $part, ([System.IO.FileMode]::OpenOrCreate), ([System.IO.FileAccess]::Write), ([System.IO.FileShare]::ReadWrite)
+        try { $fs.SetLength($total) } finally { $fs.Dispose() }
 
-        $buffer = New-Object byte[] 81920
+        $threads = 8
+        $state = [hashtable]::Synchronized(@{
+            Urls = $urls; Part = $part; ETag = $info.ETag; Total = $total; Chunk = $chunk; Done = $have; Left = 1
+            Queue = (New-Object 'System.Collections.Concurrent.ConcurrentQueue[long[]]')
+            Got = (New-Object long[] $threads); Requests = (New-Object object[] $threads); Peak = 0.0; Stop = $false; DiskError = $null; LastError = $null
+        })
+        $startPos = [long]0
+        for ($i = 0; $i -lt $count; $i++) {
+            if ($have[$i]) { $startPos += [math]::Min($chunk, $total - $i * $chunk) } else { $state.Queue.Enqueue([long[]]($i, 0)) }
+        }
+        if ($startPos -gt 0) { Write-Host "→ Tải tiếp từ lần trước (đã có $(Format-OfficeSize $startPos))" -ForegroundColor Gray }
+
+        $saveMap = {
+            $ids = @(for ($i = 0; $i -lt $count; $i++) { if ($state.Done[$i]) { $i } })
+            [System.IO.File]::WriteAllLines($mapFile, [string[]]@($info.ETag, "$total|$chunk", ($ids -join ',')))
+            return $ids.Count
+        }
+        $finished = & $saveMap
+        $state.Left = $count - $finished
+
+        $pool = [RunspaceFactory]::CreateRunspacePool(1, $threads)
+        $pool.Open()
+        for ($i = 0; $i -lt $threads; $i++) {
+            $ps = [PowerShell]::Create()
+            $ps.RunspacePool = $pool
+            [void]$ps.AddScript($script:OfficeWorker.ToString()).AddArgument($state).AddArgument($i)
+            $workers += @{ PS = $ps; Async = $ps.BeginInvoke() }
+        }
+
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $lastUpdate = 0.0
-        $lastPos = $pos
-        $speed = 0.0
-        $tick = 0
-        $fails = 0
-        while ($total -eq 0 -or $pos -lt $total) {
-            $response = $null; $stream = $null
-            try {
-                $rq = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Get), $Url
-                if ($pos -gt 0) { $rq.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue $pos, $null }
-                $response = $client.SendAsync($rq, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-                $response.EnsureSuccessStatusCode() | Out-Null
-                if ($pos -gt 0 -and [int]$response.StatusCode -ne 206) { $pos = 0; $lastPos = 0 }
-                $fileStream.SetLength($pos)
-                $fileStream.Position = $pos
-                $stream = $response.Content.ReadAsStreamAsync().Result
-                try { $stream.ReadTimeout = 30000 } catch { }
-                while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-                    $fileStream.Write($buffer, 0, $read)
-                    $pos += $read
-                    $fails = 0
-                    $elapsed = $sw.Elapsed.TotalSeconds
-                    if ($elapsed - $lastUpdate -ge 1) {
-                        $current = ($pos - $lastPos) / ($elapsed - $lastUpdate)
-                        $speed = if ($speed -eq 0) { $current } else { $speed * 0.7 + $current * 0.3 }
-                        $lastUpdate = $elapsed
-                        $lastPos = $pos
-                        $tick++
-                        Show-OfficeProgress $pos $total $elapsed $speed $tick
-                    }
+        $pos = $startPos; $lastPos = $pos; $lastUpdate = 0.0; $speed = 0.0; $tick = 0
+        $lastData = 0.0; $lastWarn = 0.0
+        while ($state.Left -gt 0) {
+            Start-Sleep -Milliseconds 500
+            if ($state.DiskError) { throw "Không ghi được vào ổ đĩa: $($state.DiskError)" }
+            $elapsed = $sw.Elapsed.TotalSeconds
+            $pos = $startPos; foreach ($g in $state.Got) { $pos += $g }
+            $now = @($state.Done | Where-Object { $_ }).Count
+            if ($now -ne $finished) { $finished = & $saveMap; $state.Left = $count - $finished }
+            if ($pos -gt $lastPos) { $lastData = $elapsed; $lastWarn = 0.0 }
+            if ($elapsed - $lastUpdate -ge 1) {
+                $current = ($pos - $lastPos) / ($elapsed - $lastUpdate)
+                $speed = if ($speed -eq 0) { $current } else { $speed * 0.7 + $current * 0.3 }
+                $lastUpdate = $elapsed; $lastPos = $pos; $tick++
+                if ($speed -gt $state.Peak) { $state.Peak = $speed }
+                Show-OfficeProgress $pos $total $elapsed $speed $tick $startPos
+            }
+            $idle = $elapsed - $lastData
+            if ($idle -ge 15 -and $state.LastError) {
+                if ($idle -ge (Get-OfficeStallSeconds)) { throw (Get-OfficeGiveUpText (Get-OfficeDownloadError $state.LastError)) }
+                if ($lastWarn -eq 0 -or $elapsed - $lastWarn -ge 30) {
+                    $e = Get-OfficeDownloadError $state.LastError
+                    $lastWarn = $elapsed
+                    Write-Host ""
+                    Write-Host "⚠ $($e.Text) ($($e.Detail)), vẫn đang tự thử lại..." -ForegroundColor Yellow
                 }
-                $fileStream.Flush()
-                if ($total -eq 0) { break }
-                if ($pos -lt $total) { throw "Kết nối bị ngắt ở $(Format-OfficeSize $pos)" }
             }
-            catch {
-                $fileStream.Flush()
-                $fails++
-                if ($fails -gt 5) { throw }
-                Write-Host ""
-                Write-Host "⚠ Mất kết nối, thử tải tiếp lần $fails/5 sau 5 giây..." -ForegroundColor Yellow
-                Start-Sleep -Seconds 5
-            }
-            finally {
-                if ($stream) { $stream.Dispose() }
-                if ($response) { $response.Dispose() }
+            if (@($workers | Where-Object { -not $_.Async.IsCompleted }).Count -eq 0 -and $state.Left -gt 0) {
+                if (@($state.Done | Where-Object { $_ }).Count -ge $count) { $state.Left = 0 } else { throw "Phần tải dừng ngoài dự kiến. Hãy chạy lại để tải tiếp." }
             }
         }
-        $fileStream.Close()
-        $fileStream = $null
-        if ($total -gt 0) { Show-OfficeProgress $pos $total $sw.Elapsed.TotalSeconds $speed ($tick + 1) }
+        $state.Stop = $true
+        foreach ($w in $workers) { [void]$w.Async.AsyncWaitHandle.WaitOne(5000) }
+        Show-OfficeProgress $total $total $sw.Elapsed.TotalSeconds $speed ($tick + 1) $startPos
         Write-Host ""
-        Move-Item -LiteralPath $part -Destination $Path -Force
-        Remove-Item -LiteralPath $tagFile -Force -ErrorAction SilentlyContinue
+        Move-Item -LiteralPath $part -Destination $Path -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $mapFile -Force -ErrorAction SilentlyContinue
         Write-Host "✔ TẢI HOÀN TẤT!" -ForegroundColor Green
         Write-Host "→ $(Split-Path $Path -Leaf) ($(Format-OfficeSize (Get-Item -LiteralPath $Path).Length))" -ForegroundColor Gray
         return $true
@@ -289,8 +435,12 @@ function Save-OfficeImage([string]$Url, [string]$Path) {
         return $false
     }
     finally {
-        if ($fileStream) { $fileStream.Dispose() }
-        $client.Dispose()
+        if ($state) {
+            $state.Stop = $true
+            foreach ($r in @($state.Requests)) { if ($r) { try { $r.Abort() } catch { } } }
+        }
+        foreach ($w in $workers) { try { [void]$w.Async.AsyncWaitHandle.WaitOne(3000); $w.PS.Dispose() } catch { } }
+        if ($pool) { try { $pool.Dispose() } catch { } }
     }
 }
 
@@ -593,6 +743,14 @@ function Install-Office {
             $fileInfo = Get-Item -LiteralPath $setupFile
             Write-Host "→ Tìm thấy: $($fileInfo.FullName)" -ForegroundColor Gray
             Write-Host "→ Kích thước: $([math]::Round($fileInfo.Length/1MB,2)) MB" -ForegroundColor Gray
+            $sig = Get-AuthenticodeSignature -LiteralPath $setupFile
+            if ("$($sig.Status)" -in 'NotSigned', 'HashMismatch' -or ($sig.SignerCertificate -and $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation')) {
+                Write-Host "❌ File cài đặt không có chữ ký hợp lệ của Microsoft, đã dừng để an toàn." -ForegroundColor Red
+                try { Dismount-DiskImage -ImagePath $imgFile -ErrorAction SilentlyContinue | Out-Null } catch { }
+                Remove-Item -LiteralPath $imgFile -Force -ErrorAction SilentlyContinue
+                Read-Host "Nhấn Enter để quay lại"
+                return
+            }
             Write-Host "→ Đang chạy trình cài đặt, vui lòng chờ..." -ForegroundColor Cyan
 
             try {

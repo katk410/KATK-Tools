@@ -424,6 +424,7 @@ function global:Get-KATKSha256([byte[]]$Data) {
 
 function global:Start-KATKBugDownload {
 
+    if (Test-KATKExeBlocked) { return }
     if ($global:KATK_BugExe -or ($global:KATK_BugTask -and -not $global:KATK_BugTask.IsCompleted)) { return }
     try {
         $f = Join-Path $global:KATK_Dir 'BaoLoi\KATKBaoLoi.exe'
@@ -498,11 +499,154 @@ function global:Open-KATKBugDialog {
     }
 }
 
+function global:Test-KATKExeBlocked {
+    try { return (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction Stop).VerifiedAndReputablePolicyState -eq 1 } catch { return $false }
+}
+
+function global:Start-KATKBugSend([string]$Desc) {
+    $iss = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($c in @(Get-Command -CommandType Function | Where-Object { $_.Name -like '*-KATK*' })) {
+        $iss.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry(($c.Name -replace '^global:', ''), $c.Definition)))
+    }
+    $rs = [RunspaceFactory]::CreateRunspace($iss)
+    $rs.Open()
+    foreach ($n in 'KATK_Dir', 'KATK_LogDir', 'KATK_Version', 'KATK_Branch') { $rs.SessionStateProxy.SetVariable($n, (Get-Variable -Name $n -Scope Global -ValueOnly -ErrorAction SilentlyContinue)) }
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript({
+        param($Desc, $Errs)
+        $global:Error.Clear()
+        foreach ($e in $Errs) { [void]$global:Error.Add($e) }
+        $zip = New-KATKBugZip $Desc
+        if ($zip.Length -gt 9MB) { $zip = New-KATKBugZip $Desc 1MB }
+        if ($zip.Length -gt 9MB) { $zip = New-KATKBugZip $Desc 256KB }
+        $r = Send-KATKBugZip $zip $Desc
+        $saved = ''
+        if ($r.Ok) { Write-KATKLog "Đã gửi báo lỗi $($r.Code)" }
+        else {
+            Write-KATKLog "Gửi báo lỗi không được: $($r.Reason) $($r.Detail)"
+            $saved = Save-KATKBugZip $zip
+        }
+        return [pscustomobject]@{ Ok = $r.Ok; Code = $r.Code; Message = $(if ($r.Ok) { '' } else { Get-KATKBugMessage $r }); Saved = $saved }
+    }).AddArgument($Desc).AddArgument(@($global:Error | Select-Object -First 60))
+    return @{ PS = $ps; Runspace = $rs; Async = $ps.BeginInvoke() }
+}
+
+function global:Save-KATKBugZip([byte[]]$Zip) {
+    foreach ($dir in [Environment]::GetFolderPath('Desktop'), $env:TEMP) {
+        if (-not $dir) { continue }
+        try {
+            $p = Join-Path $dir ('KATK-BaoLoi_' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.zip')
+            [IO.File]::WriteAllBytes($p, $Zip)
+            return $p
+        } catch { }
+    }
+    return ''
+}
+
+function global:Open-KATKBugWindow {
+
+    if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { return $false }
+    try {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
+        $btn = '<ControlTemplate TargetType="Button"><Border x:Name="b" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"><ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.85"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#B0FFFFFF"/></Trigger></ControlTemplate.Triggers></ControlTemplate>'
+        [xml]$x = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Gửi báo lỗi cho KATK" Width="500" SizeToContent="Height" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen" Topmost="True" Background="#14171B" Foreground="#F1F3F5" FontFamily="Segoe UI" FontSize="13.5" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <Style x:Key="Nut" TargetType="Button"><Setter Property="Template"><Setter.Value>$btn</Setter.Value></Setter><Setter Property="Background" Value="#262B31"/><Setter Property="BorderBrush" Value="#343A42"/><Setter Property="Foreground" Value="#F1F3F5"/><Setter Property="Padding" Value="16,8"/><Setter Property="MinWidth" Value="100"/><Setter Property="Margin" Value="8,0,0,0"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/></Style>
+    <Style x:Key="Chinh" TargetType="Button" BasedOn="{StaticResource Nut}"><Setter Property="Background" Value="#E53935"/><Setter Property="BorderBrush" Value="#E53935"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style x:Key="O" TargetType="TextBox"><Setter Property="Background" Value="#0E1013"/><Setter Property="Foreground" Value="#F1F3F5"/><Setter Property="CaretBrush" Value="#F1F3F5"/><Setter Property="BorderBrush" Value="#343A42"/><Setter Property="Padding" Value="8,7"/></Style>
+  </Window.Resources>
+  <StackPanel Margin="22,18">
+    <StackPanel x:Name="Nhap">
+      <TextBlock Foreground="#B9C0C8" TextWrapping="Wrap" LineHeight="20" Text="Gửi nhật ký KATK Tools, thông tin máy (hãng, model, CPU, RAM, ổ đĩa, bản Windows) và mạng (tên Wi-Fi, địa chỉ IP) để KATK tìm lỗi, không dùng cho mục đích khác. Đã che tên máy, tên người dùng, khoá Windows, mã kết nối máy in."/>
+      <DockPanel Margin="0,14,0,6"><TextBlock x:Name="Dem" DockPanel.Dock="Right" FontSize="12" Foreground="#8A929C" Text="0/500"/><TextBlock FontSize="12.5" Foreground="#B9C0C8" Text="Mô tả ngắn (không bắt buộc)"/></DockPanel>
+      <TextBox x:Name="MoTa" Style="{StaticResource O}" Height="96" MaxLength="500" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+      <TextBlock FontSize="12" Foreground="#8A929C" Margin="0,6,0,0" TextWrapping="Wrap" Text="Ví dụ: cài máy in Canon LBP2900 báo lỗi 0x709. Nếu Unikey không gõ được dấu ở đây, cứ gõ không dấu."/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0"><Button x:Name="Huy" Content="Hủy" Style="{StaticResource Nut}"/><Button x:Name="Gui" Content="Gửi" Style="{StaticResource Chinh}"/></StackPanel>
+    </StackPanel>
+    <StackPanel x:Name="Cho" Visibility="Collapsed">
+      <TextBlock FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8" Text="Đang gửi báo lỗi..."/>
+      <TextBlock Foreground="#B9C0C8" TextWrapping="Wrap" LineHeight="20" Text="Đang gom nhật ký và gửi cho KATK. Mạng chậm có thể mất một hai phút."/>
+      <ProgressBar IsIndeterminate="True" Height="4" Margin="0,16,0,4" Background="#262B31" Foreground="#E53935" BorderThickness="0"/>
+    </StackPanel>
+    <StackPanel x:Name="Xong" Visibility="Collapsed">
+      <TextBlock x:Name="KqDau" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8"/>
+      <TextBlock x:Name="KqChu" Foreground="#B9C0C8" TextWrapping="Wrap" LineHeight="20"/>
+      <TextBox x:Name="Ma" Style="{StaticResource O}" IsReadOnly="True" FontSize="24" FontWeight="SemiBold" TextAlignment="Center" Margin="0,14,0,0"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0"><Button x:Name="Phu" Style="{StaticResource Nut}"/><Button x:Name="ThuLai" Content="Thử lại" Style="{StaticResource Nut}"/><Button x:Name="Dong" Content="Đóng" Style="{StaticResource Chinh}"/></StackPanel>
+    </StackPanel>
+  </StackPanel>
+</Window>
+"@
+        $w = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $x))
+        $ui = @{ W = $w; Job = $null; Saved = '' }
+        foreach ($n in 'Nhap', 'Dem', 'MoTa', 'Huy', 'Gui', 'Cho', 'Xong', 'KqDau', 'KqChu', 'Ma', 'Phu', 'ThuLai', 'Dong') { $ui[$n] = $w.FindName($n) }
+        $global:KATK_BugUi = $ui
+        $ui.Show = { param($name) foreach ($k in 'Nhap', 'Cho', 'Xong') { $global:KATK_BugUi[$k].Visibility = if ($k -eq $name) { 'Visible' } else { 'Collapsed' } } }
+        $ui.Timer = New-Object Windows.Threading.DispatcherTimer
+        $ui.Timer.Interval = [TimeSpan]::FromMilliseconds(250)
+        $ui.Timer.Add_Tick({
+            $u = $global:KATK_BugUi
+            if (-not $u.Job.Async.IsCompleted) { return }
+            $u.Timer.Stop()
+            $r = $null; $err = ''
+            try { $r = @($u.Job.PS.EndInvoke($u.Job.Async))[-1] } catch { $err = $_.Exception.GetBaseException().Message; Write-KATKLog "Gửi báo lỗi không được: $err" }
+            try { $u.Job.PS.Dispose(); $u.Job.Runspace.Dispose() } catch { }
+            $u.Job = $null
+            $ok = [bool]($r -and $r.Ok)
+            $u.Ma.Visibility = if ($ok) { 'Visible' } else { 'Collapsed' }
+            $u.ThuLai.Visibility = if ($ok) { 'Collapsed' } else { 'Visible' }
+            if ($ok) {
+                $u.KqDau.Text = 'Đã gửi báo lỗi'; $u.KqDau.Foreground = '#3DDC97'
+                $u.KqChu.Text = 'Báo mã này cho KATK khi liên hệ để được hỗ trợ nhanh.'
+                $u.Ma.Text = $r.Code; $u.Phu.Content = 'Chép mã'; $u.Phu.Visibility = 'Visible'; $u.Saved = ''
+            }
+            else {
+                $u.KqDau.Text = 'Chưa gửi được'; $u.KqDau.Foreground = '#FF7A7A'
+                $u.Saved = if ($r) { "$($r.Saved)" } else { '' }
+                $u.KqChu.Text = $(if ($r) { $r.Message } else { "Không gom được nhật ký: $err" }) + $(if ($u.Saved) { "`n`nĐã lưu báo cáo tại $($u.Saved). Có thể gửi tệp này cho KATK qua Zalo hoặc email." } else { '' })
+                $u.Phu.Content = 'Mở thư mục'; $u.Phu.Visibility = if ($u.Saved) { 'Visible' } else { 'Collapsed' }
+            }
+            & $u.Show 'Xong'
+            [void]$u.Dong.Focus()
+        })
+        $ui.MoTa.Add_TextChanged({ $global:KATK_BugUi.Dem.Text = "$($global:KATK_BugUi.MoTa.Text.Length)/500" })
+        $ui.Huy.Add_Click({ $global:KATK_BugUi.W.Close() })
+        $ui.Dong.Add_Click({ $global:KATK_BugUi.W.Close() })
+        $ui.ThuLai.Add_Click({ & $global:KATK_BugUi.Show 'Nhap' })
+        $ui.Gui.Add_Click({
+            $u = $global:KATK_BugUi
+            & $u.Show 'Cho'
+            Write-KATKLog 'Người dùng gửi báo lỗi'
+            $u.Job = Start-KATKBugSend $u.MoTa.Text.Trim()
+            $u.Timer.Start()
+        })
+        $ui.Phu.Add_Click({
+            $u = $global:KATK_BugUi
+            if ($u.Saved) { Start-Process explorer.exe "/select,`"$($u.Saved)`""; return }
+            try { [Windows.Clipboard]::SetText($u.Ma.Text); $u.Phu.Content = 'Đã chép' } catch { [void]$u.Ma.Focus(); $u.Ma.SelectAll(); $u.Phu.Content = 'Bấm Ctrl+C' }
+        })
+        $w.Add_KeyDown({ if ($_.Key -eq 'Escape') { $global:KATK_BugUi.W.Close() } })
+        $w.Add_Closing({ if ($global:KATK_BugUi.Job) { $_.Cancel = $true } })
+        $w.Add_ContentRendered({ $u = $global:KATK_BugUi; [void]$u.W.Activate(); [void]$u.MoTa.Focus() })
+        Write-KATKLog 'Mở hộp thoại báo lỗi (cửa sổ PowerShell)'
+        [void]$w.ShowDialog()
+        return $true
+    }
+    catch {
+        Write-KATKLog ('Không mở được cửa sổ báo lỗi: ' + $_.Exception.GetBaseException().Message)
+        return $false
+    }
+    finally { $global:KATK_BugUi = $null }
+}
+
 function global:Show-KATKBugReport {
     Clear-Host
     Write-Host ""
     Write-Host "Đang mở hộp thoại báo lỗi..." -ForegroundColor Cyan
-    if (Open-KATKBugDialog) { return }
+    if (-not (Test-KATKExeBlocked) -and (Open-KATKBugDialog)) { return }
+    if (Open-KATKBugWindow) { return }
     Clear-Host
     Show-KATKHeader "GỬI BÁO LỖI CHO KATK"
     Write-Host ""
@@ -536,13 +680,11 @@ function global:Show-KATKBugReport {
         $msg = Get-KATKBugMessage $r
         Write-KATKLog "Gửi báo lỗi không được: $($r.Reason) $($r.Detail)"
         Write-Host "❌ $msg" -ForegroundColor Red
-        try {
-            $desk = [Environment]::GetFolderPath('Desktop'); if (-not $desk -or -not (Test-Path $desk)) { $desk = $env:TEMP }
-            $p = Join-Path $desk ('KATK-BaoLoi_' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.zip')
-            [IO.File]::WriteAllBytes($p, $zip)
+        $p = Save-KATKBugZip $zip
+        if ($p) {
             Write-Host "Đã lưu báo cáo tại: $p" -ForegroundColor Yellow
             Write-Host "Có thể gửi tệp này cho KATK qua Zalo / email." -ForegroundColor Gray
-        } catch { }
+        }
     }
     Wait-KATKBack
 }
