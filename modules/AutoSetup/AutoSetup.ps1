@@ -637,13 +637,16 @@ $ramInfo = " $totalRam GB ($($ramDetail -join ' + '))"
 
 Write-Host " • Storage:" -ForegroundColor White
 $storageDetails = @()
+$diskKinds = @{}
+try { foreach ($pd in @(Get-PhysicalDisk -ErrorAction Stop)) { $diskKinds["$($pd.DeviceId)"] = $pd } } catch { }
 if ($diskDrives) {
     foreach ($disk in $diskDrives) {
         $sizeGB = [math]::Round($disk.Size / 1GB)
+        $kind = $diskKinds["$($disk.Index)"]
         $type = "SSD"
-        if ($disk.Model -match "NVMe") { $type = "NVMe" }
-        elseif ($disk.MediaType -match "HDD") { $type = "HDD" }
-        elseif ($disk.Model -match "ST|WD|TOSHIBA") { $type = "HDD" }
+        if ($disk.Model -match "NVMe" -or "$($kind.BusType)" -eq "NVMe") { $type = "NVMe" }
+        elseif ("$($kind.MediaType)" -eq "HDD") { $type = "HDD" }
+        elseif ("$($kind.MediaType)" -ne "SSD" -and $disk.Model -match "^(ST\d|WDC? ?WD\d|TOSHIBA [DHM][TQ])") { $type = "HDD" }
         $diskInfo = "$($disk.Model) | $type | $sizeGB GB"
         Write-Host "   $diskInfo" -ForegroundColor Cyan
         $storageDetails += $diskInfo

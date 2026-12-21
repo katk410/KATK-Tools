@@ -299,6 +299,32 @@ function global:Get-KATKSystemInfo {
     return ($o -join "`r`n")
 }
 
+function global:Get-KATKNetInfo {
+    $o = New-Object Collections.Generic.List[string]
+    $o.Add('Thông tin mạng của máy gửi báo lỗi')
+    try {
+        $up = @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+        $real = @($up | Where-Object { $_.InterfaceDescription -notmatch 'VMware|Virtual|Hyper-V' })
+        if ($real.Count -eq 0) { $real = $up }
+        if ($real.Count -eq 0) { $o.Add('(không có kết nối mạng)'); return ($o -join "`r`n") }
+        $url = if ($env:KATK_BAOLOI_URL) { $env:KATK_BAOLOI_URL.TrimEnd('/') } else { 'https://baoloi.katk.io.vn' }
+        $pub = '(không lấy được)'
+        try {
+            $t = "$(Invoke-RestMethod -Uri "$url/cdn-cgi/trace" -TimeoutSec 6 -UserAgent 'KATK-BaoLoi/1' -ErrorAction Stop)"
+            if ($t -match '(?m)^ip=([0-9A-Fa-f.:]{3,45})\s*$') { $pub = $Matches[1] }
+        } catch { }
+        $ssid = '(không đọc được tên)'
+        foreach ($l in @(netsh wlan show interfaces 2>$null)) { if ("$l" -match '^\s*SSID\s*:\s*(.+?)\s*$') { $ssid = $Matches[1]; break } }
+        foreach ($a in $real) {
+            $ip = @(Get-NetIPAddress -InterfaceIndex $a.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress }) -join ', '
+            if (-not $ip) { continue }
+            $w = if ("$($a.PhysicalMediaType)" -match '802\.11') { $ssid } else { '(mạng dây)' }
+            $o.Add("WiFi: $w | Adapter: $($a.Name) ($($a.InterfaceDescription)) | Speed: $($a.LinkSpeed) | IP Local: $ip | IP Public: $pub")
+        }
+    } catch { $o.Add('(không đọc được)') }
+    return ($o -join "`r`n")
+}
+
 function global:Get-KATKBugFiles([int]$MaxEach = 3MB) {
     $files = [ordered]@{}
     $files['he-thong.txt'] = Protect-KATKText (Get-KATKSystemInfo)
@@ -333,6 +359,7 @@ function global:New-KATKBugZip([string]$Desc, [int]$MaxEach = 3MB) {
         $s = $e.Open(); try { $s.Write($utf8.GetPreamble(), 0, 3); $s.Write($b, 0, $b.Length) } finally { $s.Dispose() }
     }
     & $add 'mo-ta.txt' (Protect-KATKText ("Mô tả của người dùng:`r`n" + $(if ($Desc) { $Desc } else { '(không ghi)' }) + "`r`n`r`nGửi lúc: " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')))
+    & $add 'mang.txt' (Get-KATKNetInfo)
     $files = Get-KATKBugFiles $MaxEach
     foreach ($k in $files.Keys) { & $add $k $files[$k] }
     $zip.Dispose()
@@ -388,7 +415,7 @@ function global:Get-KATKBugMessage($R) {
     }
 }
 
-$global:KATK_BugExeSha = '9E033FA9EE0B0BAA1AA186A7F387770EC7DDD023F699DA88A95F3D4EE31A2553'
+$global:KATK_BugExeSha = '9815BAF5EB8D9BB990B016F332E0501439295E5FDEEDB0537CC54F862C2358D1'
 
 function global:Get-KATKSha256([byte[]]$Data) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -482,6 +509,8 @@ function global:Show-KATKBugReport {
     Write-Host "Sẽ gửi cho KATK:" -ForegroundColor Yellow
     Write-Host " • Nhật ký KATK Tools trên máy này (C:\KATK-Tools\Logs)" -ForegroundColor Gray
     Write-Host " • Thông tin máy: hãng, model, CPU, RAM, ổ đĩa, phiên bản Windows" -ForegroundColor Gray
+    Write-Host " • Thông tin mạng: tên Wi-Fi, địa chỉ IP (không gửi mật khẩu Wi-Fi)" -ForegroundColor Gray
+    Write-Host "Chỉ dùng để kiểm lỗi và xử lý kỹ thuật, không dùng cho mục đích khác." -ForegroundColor DarkGray
     Write-Host "Đã che trước khi gửi: tên máy, tên người dùng, khoá Windows, mã kết nối máy in." -ForegroundColor DarkGray
     Write-Host "Nhật ký tự xoá khi khởi động lại máy." -ForegroundColor DarkGray
     Write-Host ""

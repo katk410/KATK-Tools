@@ -610,6 +610,12 @@ function Install-Office {
                 Write-Host "✔ Đã unmount ổ đĩa ảo" -ForegroundColor Green
             }
             catch { }
+            if (-not (Test-OfficeInstalled)) {
+                Write-Host "`n❌ CHƯA CÀI ĐƯỢC OFFICE: trình cài đặt báo lỗi hoặc đã bị hủy." -ForegroundColor Red
+                Write-Host "→ File đã tải được giữ lại, chạy lại sẽ không phải tải lần nữa (trước khi khởi động lại máy)." -ForegroundColor Gray
+                Read-Host "`nNhấn Enter để quay lại menu Office Tools"
+                return
+            }
             try {
                 Remove-Item $imgFile -Force -ErrorAction SilentlyContinue
             }

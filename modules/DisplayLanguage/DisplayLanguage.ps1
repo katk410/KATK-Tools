@@ -360,7 +360,7 @@ if ((Test-Match `$sys) -or (Test-Match `$ui)) {
         $file = Join-Path $dir "LanguageCheck.ps1"
         [IO.File]::WriteAllText($file, $script, (New-Object Text.UTF8Encoding $true))
         $command = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$file`""
-        New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce" -Force -ErrorAction SilentlyContinue | Out-Null
+        if (-not (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce")) { New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce" -Force -ErrorAction SilentlyContinue | Out-Null }
         Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce" -Name "KATKLanguageCheck" -Value $command -ErrorAction Stop
         Write-Host "✔ Đã hẹn kiểm tra kết quả ở lần đăng nhập tới." -ForegroundColor Green
     } catch {

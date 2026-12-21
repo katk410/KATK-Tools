@@ -159,7 +159,7 @@ function Disable-SmartAppControl {
 }
 
 function Enable-AutoCleanTempOnShutdown {
-    $scriptFolder = "$env:SystemRoot\Temp"
+    $scriptFolder = "$env:ProgramFiles\KATK\Tools"
     if (-not (Test-Path $scriptFolder)) {
         New-Item -ItemType Directory -Path $scriptFolder -Force | Out-Null
     }
@@ -177,7 +177,8 @@ Remove-Item "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
 Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 '@
 
-    Set-Content -Path $scriptPath -Value $scriptContent -Force
+    Set-Content -Path $scriptPath -Value $scriptContent -Force -ErrorAction Stop
+    Remove-Item -LiteralPath "$env:SystemRoot\Temp\CleanTempOnShutdown.ps1" -Force -ErrorAction SilentlyContinue
 
     $taskName = "CleanTempOnShutdown"
     try {
@@ -395,7 +396,15 @@ do {
     if ($input -eq "A") {
         Execute-SelectedFunctions @("A")
     } else {
-        $choices = $input -split "\s+"
+        $all = @("$input" -split "[\s,;]+" | Where-Object { $_ })
+        $choices = @($all | Where-Object { $_ -match '^([1-9]|1[0-2])$' } | Select-Object -Unique)
+        $wrong = @($all | Where-Object { $_ -notmatch '^([1-9]|1[0-2])$' })
+        if ($wrong.Count -gt 0) { Write-Host ("⚠ Bỏ qua lựa chọn không có: " + ($wrong -join ", ")) -ForegroundColor Yellow }
+        if ($choices.Count -eq 0) {
+            Write-Host "❌ Chưa chọn mục nào. Nhập số từ 1 đến 12, A hoặc 0." -ForegroundColor Red
+            Start-Sleep -Seconds 2
+            continue
+        }
         Execute-SelectedFunctions $choices
     }
 
