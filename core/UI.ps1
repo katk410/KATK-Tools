@@ -191,15 +191,16 @@ function global:Register-KATKCleanup {
         $folder = $svc.GetFolder('\')
         $have = $null
         try { $have = $folder.GetTask('KATK_Cleanup') } catch { }
-        if ($have) { return }
+        try { $folder.DeleteTask('RemoveKATKTools', 0) } catch { }
+        if ($have -and $have.Xml -match 'Driver Tools') { return }
         $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>KATK Tools: xoa thu muc tam C:\KATK-Tools khi khoi dong lai</Description></RegistrationInfo>
+  <RegistrationInfo><Description>KATK Tools: xoa thu muc tam C:\KATK-Tools khi khoi dong lai, giu Driver Tools</Description></RegistrationInfo>
   <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT10M</ExecutionTimeLimit></Settings>
-  <Actions Context="Author"><Exec><Command>cmd.exe</Command><Arguments>/c rmdir /s /q "C:\KATK-Tools"</Arguments></Exec></Actions>
+  <Actions Context="Author"><Exec><Command>cmd.exe</Command><Arguments>/c (for /d %i in (C:\KATK-Tools\*) do if /i not "%~nxi"=="Driver Tools" rmdir /s /q "%i") &amp; del /f /q "C:\KATK-Tools\*" &amp; rmdir "C:\KATK-Tools"</Arguments></Exec></Actions>
 </Task>
 "@
 

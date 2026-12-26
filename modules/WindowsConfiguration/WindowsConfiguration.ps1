@@ -33,9 +33,9 @@ function Show-WindowsConfigMenu {
         @{ Id = "6";  Desc = "Xóa Recommended khỏi Start Menu" },
         @{ Id = "7";  Desc = "Tắt Web Search trong Start Menu" },
         @{ Id = "8";  Desc = "Dọn RAM ảo khi tắt máy" },
-        @{ Id = "9";  Desc = "Tự động kết thúc ứng dụng treo" },
+        @{ Id = "9";  Desc = "Đóng ép ứng dụng khi tắt máy (mất tệp chưa lưu)" },
         @{ Id = "10"; Desc = "Tắt Smart App Control" },
-        @{ Id = "11"; Desc = "Tự động xóa Temp khi tắt máy" },
+        @{ Id = "11"; Desc = "Tự động xóa Temp cũ khi tắt máy" },
         @{ Id = "12"; Desc = "Gỡ bỏ McAfee" }
     )
 
@@ -50,7 +50,7 @@ function Show-WindowsConfigMenu {
 
     Write-Host ""
     Write-Host (" " * 2)  "══════════════════════════════════════════" -ForegroundColor DarkGray
-    Write-Host " [A]  Tối ưu toàn bộ" -ForegroundColor Green
+    Write-Host " [A]  Tối ưu toàn bộ, trừ mục 9" -ForegroundColor Green
     Write-KATKBackOption
     Write-Host ""
 }
@@ -166,15 +166,16 @@ function Enable-AutoCleanTempOnShutdown {
     $scriptPath = "$scriptFolder\CleanTempOnShutdown.ps1"
 
     $scriptContent = @'
-$users = Get-ChildItem "C:\Users" -Directory -ErrorAction SilentlyContinue
-foreach ($user in $users) {
-    $tempFolder = Join-Path $user.FullName "AppData\Local\Temp"
-    if (Test-Path $tempFolder) {
-        Remove-Item "$tempFolder\*" -Recurse -Force -ErrorAction SilentlyContinue
+$old = (Get-Date).AddDays(-1)
+$folders = @(Get-ChildItem "C:\Users" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName "AppData\Local\Temp" }) + "C:\Windows\Temp"
+foreach ($folder in $folders) {
+    if (-not (Test-Path -LiteralPath $folder)) { continue }
+    foreach ($item in @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
+        if ($item.LastWriteTime -gt $old -or $item.CreationTime -gt $old) { continue }
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Remove-Item "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
-Clear-RecycleBin -Force -ErrorAction SilentlyContinue
 '@
 
     Set-Content -Path $scriptPath -Value $scriptContent -Force -ErrorAction Stop
@@ -234,7 +235,7 @@ Clear-RecycleBin -Force -ErrorAction SilentlyContinue
         try { $folder.DeleteTask($taskName, 0) } catch { }
 
         [void]$folder.RegisterTask($taskName, $xmlContent, 6, "SYSTEM", $null, 5)
-        return [PSCustomObject]@{ Status = "Success"; Message = "Đã thiết lập tự động xóa Temp khi tắt máy" }
+        return [PSCustomObject]@{ Status = "Success"; Message = "Khi tắt máy sẽ xóa tệp tạm cũ hơn 1 ngày" }
     } catch {
         return [PSCustomObject]@{ Status = "Error"; Message = "Không thể tạo Scheduled Task: $_" }
     }
@@ -313,14 +314,14 @@ function Execute-SelectedFunctions {
         '6'  = @("Xóa Recommended khỏi Start Menu", { Remove-StartMenuRecommendations })
         '7'  = @("Tắt Web Search", { Disable-WebSearch })
         '8'  = @("Dọn RAM ảo khi tắt máy", { Enable-ClearPageFile })
-        '9'  = @("Tự động kết thúc ứng dụng treo", { Enable-AutoEndTasks })
+        '9'  = @("Đóng ép ứng dụng khi tắt máy", { Enable-AutoEndTasks })
         '10' = @("Tắt Smart App Control", { Disable-SmartAppControl })
         '11' = @("Tự động xóa Temp khi tắt máy", { Enable-AutoCleanTempOnShutdown })
         '12' = @("Gỡ bỏ McAfee", { Remove-McAfee })
     }
 
     if ($SelectedChoices -contains "A") {
-        $SelectedChoices = 1..12
+        $SelectedChoices = @(1..8) + @(10..12)
     }
 
     $total = $SelectedChoices.Count

@@ -776,6 +776,64 @@ function Show-KPRemove {
     Wait-KATKBack
 }
 
+function Show-KPManage {
+    while ($true) {
+        Clear-Host
+        Show-KATKHeader "KATK PRINTER - QUẢN LÝ MÁY IN"
+        $all = @(Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '(?i)^(Fax|OneNote.*|Microsoft XPS Document Writer)$' } | Sort-Object Name)
+        Write-Host ""
+        if ($all.Count -eq 0) { Write-Host "Máy này không có máy in nào." -ForegroundColor Gray; Wait-KATKBack; return }
+        $w32 = @(Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue)
+        $def = "$(($w32 | Where-Object Default | Select-Object -First 1).Name)"
+        for ($i = 0; $i -lt $all.Count; $i++) {
+            $p = $all[$i]
+            Write-Host ("[{0}] {1}" -f ($i + 1), $p.Name) -ForegroundColor White -NoNewline
+            if ($p.Name -eq $def) { Write-Host "  ★ mặc định" -ForegroundColor Green -NoNewline }
+            if ([int]$p.JobCount -gt 0) { Write-Host "  · $($p.JobCount) lệnh đang chờ" -ForegroundColor Yellow -NoNewline }
+            Write-Host ""
+            Write-Host "    $($p.DriverName) · $($p.PortName)" -ForegroundColor DarkGray
+        }
+        Write-Host ""
+        $c = "$(Read-Host "Nhập số máy in, 0 = quay lại")".Trim()
+        if ($c -eq '0') { return }
+        $n = @(Read-KPNumbers $c $all.Count)
+        if ($n.Count -ne 1) { Write-Host "❌ Chọn đúng một máy in" -ForegroundColor Red; Start-Sleep 1; continue }
+        $p = $all[$n[0] - 1]
+        Write-Host ""
+        Write-Host "▶ $($p.Name)" -ForegroundColor Cyan
+        Write-Host "   [1] Đặt làm máy in mặc định" -ForegroundColor White
+        Write-Host "   [2] In một trang thử" -ForegroundColor White
+        Write-Host "   [3] Đổi tên" -ForegroundColor White
+        Write-Host "   [0] Quay lại" -ForegroundColor White
+        switch (Read-Host "   Chọn") {
+            '1' {
+                $w = $w32 | Where-Object Name -eq $p.Name | Select-Object -First 1
+                $rc = if ($w) { (Invoke-CimMethod -InputObject $w -MethodName SetDefaultPrinter -ErrorAction SilentlyContinue).ReturnValue } else { -1 }
+                if ($rc -eq 0) {
+                    try { Set-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Windows' -Name LegacyDefaultPrinterMode -Value 1 -Type DWord -ErrorAction Stop } catch { }
+                    Write-Host "✔ Đã đặt mặc định, Windows sẽ không tự đổi sang máy in khác" -ForegroundColor Green
+                }
+                else { Write-Host "❌ Windows không đổi được máy in mặc định (mã $rc)" -ForegroundColor Red }
+                Wait-KATKBack
+            }
+            '2' { Read-KPTestPrint $p.Name; Wait-KATKBack }
+            '3' {
+                $srv = Get-KPServerConfig
+                if ($p.Name -like "*$($global:KP_QueueTag)*" -or ($srv -and @($srv.printers | ForEach-Object { $_.name }) -contains $p.Name)) {
+                    Write-Host "⚠ Máy in này đang dùng chung qua KATK, đổi tên sẽ làm mất kết nối nên giữ nguyên" -ForegroundColor Yellow; Wait-KATKBack; continue
+                }
+                $new = "$(Read-Host '   Tên mới (Enter = bỏ qua)')".Trim()
+                if (-not $new -or $new -eq $p.Name) { continue }
+                if ($new -match '[\\,!"]' -or $new.Length -gt 100) { Write-Host '❌ Tên không được chứa \ , ! " và tối đa 100 ký tự' -ForegroundColor Red; Wait-KATKBack; continue }
+                if ($all.Name -contains $new) { Write-Host "❌ Đã có máy in tên này" -ForegroundColor Red; Wait-KATKBack; continue }
+                try { Rename-Printer -InputObject $p -NewName $new -ErrorAction Stop; Write-Host "✔ Đã đổi tên thành $new" -ForegroundColor Green }
+                catch { Write-Host "❌ $($_.Exception.Message)" -ForegroundColor Red }
+                Wait-KATKBack
+            }
+        }
+    }
+}
+
 function Show-KPMenu {
     Clear-Host
     Show-KATKHeader "KATK PRINTER (BETA)"
@@ -792,6 +850,8 @@ function Show-KPMenu {
     Write-Host "     Xoá máy in chỉ định (kèm cổng / driver)`n" -ForegroundColor DarkGray
     Write-Host " [5] Sửa lỗi máy in" -ForegroundColor White
     Write-Host "     Lệnh in kẹt, máy in Offline, lỗi máy in chia sẻ`n" -ForegroundColor DarkGray
+    Write-Host " [6] Quản lý máy in" -ForegroundColor White
+    Write-Host "     Đặt mặc định, in trang thử, đổi tên`n" -ForegroundColor DarkGray
     Write-KATKBackOption
     Write-KATKLine
 }
@@ -805,6 +865,7 @@ if (-not $global:KATK_PrnNoMenu) {
             '3' { Show-KPClient }
             '4' { Show-KPRemove }
             '5' { Show-KPFix }
+            '6' { Show-KPManage }
             '0' { Exit-KATKModule }
             default { Write-Host "❌ Lựa chọn không hợp lệ!" -ForegroundColor Red; Start-Sleep 1 }
         }

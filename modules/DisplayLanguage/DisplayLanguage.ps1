@@ -317,7 +317,7 @@ function Invoke-LanguageInstall([string]$LanguageTag) {
         if ($speed -gt 50KB -or $downloaded -eq 0) { $idleSince = $null } elseif (-not $idleSince) { $idleSince = $now }
         $bar = ('█' * [math]::Floor($percent / 5)).PadRight(20, '░')
         if ($idleSince -and ($now - $idleSince).TotalSeconds -ge 20) {
-            Show-InstallProgress (" $($spinner[$tick % 4]) $bar $("$percent%".PadLeft(3))  ·  Đã chạy $(Format-Duration $elapsed)  ·  Đang cài vào Windows...")
+            Show-InstallProgress (" $($spinner[$tick % 4]) Đã chạy $(Format-Duration $elapsed)  ·  Windows đang cài, lâu hơn khi Windows Update cũng đang chạy")
         } else {
             Show-InstallProgress (" $($spinner[$tick % 4]) $bar $("$percent%".PadLeft(3))  ·  Đã chạy $(Format-Duration $elapsed)  ·  $(Format-Size $speed)/s  ·  Còn ~$eta")
         }

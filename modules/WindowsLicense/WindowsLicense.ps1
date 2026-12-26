@@ -180,6 +180,53 @@ function Show-WindowsInfo {
     Show-FramedBox -Lines $lines -LineColors $colors -BorderColor "Cyan" -Title "THÔNG TIN WINDOWS HIỆN TẠI" -TitleColor "Yellow" -MinWidth 45
 }
 
+function Get-KLKey {
+
+    try {
+        $id = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DigitalProductId
+        if (-not $id -or $id.Length -lt 67) { return '' }
+        $b = [byte[]]$id[52..66]; $chars = 'BCDFGHJKMPQRTVWXY2346789'
+        $n = ($b[14] -shr 3) -band 1; $b[14] = $b[14] -band 0xF7
+        $k = ''; $last = 0
+        for ($i = 24; $i -ge 0; $i--) {
+            $c = 0
+            for ($j = 14; $j -ge 0; $j--) { $c = $c * 256 + $b[$j]; $b[$j] = [byte][Math]::Floor($c / 24); $c = $c % 24 }
+            $k = $chars[$c] + $k; $last = $c
+        }
+        if ($n) { $k = $k.Substring(1, $last) + 'N' + $k.Substring($last + 1) }
+        if ($k -match '^B+$') { return '' }
+        return ($k -replace '(.{5})(?!$)', '$1-')
+    }
+    catch { return '' }
+}
+
+function Show-KLCurrent {
+
+    $key = Get-KLKey
+    $own = $key -and $key.Substring(24) -notin '3V66T', '8HVX7', '6F4BT', '2YT43', 'T83GX', 'H8Q99', 'YTDFH'
+    $p = @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' and PartialProductKey is not null" -ErrorAction SilentlyContinue) | Select-Object -First 1
+    $active = $p -and $p.LicenseStatus -eq 1
+    $bios = "$((Get-CimInstance SoftwareLicensingService -ErrorAction SilentlyContinue).OA3xOriginalProductKeyDescription)" -replace '^\[[\d.]+\]\s*', '' -replace 'CoreSingleLanguage', 'Home Single Language' -replace 'CoreCountrySpecific', 'Home (Trung Quốc)' -replace '\bCore\b', 'Home' -replace '\bProfessional\b', 'Pro'
+    $now = (Get-WindowsEdition).Edition
+    Write-Host "BẢN QUYỀN ĐANG CÓ TRÊN MÁY:" -ForegroundColor Cyan
+    Write-Host "- Windows $now, $(if ($active) { 'đã kích hoạt' } else { 'chưa kích hoạt' })" -ForegroundColor $(if ($active) { 'Green' } else { 'Yellow' })
+    if ($bios) { Write-Host "- Trong BIOS có key: Windows $bios. Key này không mất khi đổi bản hoặc gỡ key" -ForegroundColor White }
+    if ($own) {
+        $file = Join-Path $env:PUBLIC 'Desktop\Key Windows cu.txt'
+        try {
+            if (-not (Test-Path -LiteralPath $file) -or [IO.File]::ReadAllText($file) -notmatch [regex]::Escape($key)) {
+                [IO.File]::AppendAllText($file, "`r`nWindows $now · key: $key · KATK Tools lưu lúc $((Get-Date).ToString('dd/MM/yyyy HH:mm'))`r`n", (New-Object Text.UTF8Encoding $true))
+            }
+            Write-Host "- Key đang dùng kết thúc bằng $($key.Substring(24)), đã lưu đủ vào:" -ForegroundColor White
+            Write-Host "  $file" -ForegroundColor Gray
+        }
+        catch { Write-Host "- ⚠ Không lưu được key đang dùng: $($_.Exception.Message)" -ForegroundColor Yellow }
+    }
+    elseif ($active) { Write-Host "- Bản quyền số gắn với máy này (không có key riêng để chép lại)" -ForegroundColor White }
+    Write-Host ""
+    return [pscustomobject]@{ Active = [bool]$active; Own = [bool]$own; Edition = $now }
+}
+
 function Test-Admin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -403,6 +450,8 @@ function Invoke-ActivateWithKey {
         $formattedKey = $key.Substring(0,5) + "-" + $key.Substring(5,5) + "-" + $key.Substring(10,5) + "-" + $key.Substring(15,5) + "-" + $key.Substring(20,5)
 
         Write-Host "`nKey đã nhập: $formattedKey" -ForegroundColor White
+        Write-Host ""
+        [void](Show-KLCurrent)
         $confirm = Read-Host "`nXác nhận active với key này? (Y/N)"
         if ($confirm -notmatch '^[Yy]') {
             Write-Host "Đã hủy active, quay lại nhập key." -ForegroundColor Yellow
@@ -467,8 +516,12 @@ function Remove-WindowsFppLicense {
     Write-Host "Việc gỡ key trên máy cũ không đảm bảo máy chủ Microsoft giải phóng license ngay lập tức." -ForegroundColor DarkRed
     Write-Host ""
 
-    $confirm = Read-Host "Nhấn Enter để xác nhận gỡ License Windows, hoặc nhập N để hủy"
-    if ($confirm -match '^[Nn]') {
+    $cur = Show-KLCurrent
+    if (-not $cur.Own) { Write-Host "⚠ Máy này không dùng key FPP/Retail riêng, gỡ ra không có key nào để chuyển sang máy khác." -ForegroundColor Red }
+    if ($cur.Active) { Write-Host "⚠ Gỡ xong Windows trên máy này sẽ mất trạng thái đã kích hoạt." -ForegroundColor Red }
+    Write-Host ""
+    $confirm = Read-Host "Nhập GO để gỡ License Windows, Enter = hủy"
+    if ("$confirm".Trim() -ne 'GO') {
         Write-Host "Đã hủy thao tác." -ForegroundColor Yellow
         Wait-Key "Nhấn phím bất kỳ để trở về menu chính..."
         return
@@ -524,17 +577,18 @@ function Show-MainMenu {
     Show-KATKHeader "WINDOWS CHANGES LICENSE"
 
     Show-WindowsInfo
+    $winNo = if ([Environment]::OSVersion.Version.Build -ge 22000) { 11 } else { 10 }
 
     Write-Host "LỰA CHỌN PHIÊN BẢN CHUYỂN ĐỔI:" -ForegroundColor Yellow
     Write-Host "──────────────────────────────" -ForegroundColor DarkGray
     Write-Host "[1] Windows Home" -ForegroundColor White
-    Write-Host "    Windows 11 Home" -ForegroundColor DarkGray
+    Write-Host "    Windows $winNo Home" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "[2] Windows Home Single Language" -ForegroundColor White
-    Write-Host "    Windows 11 Home Single Language" -ForegroundColor DarkGray
+    Write-Host "    Windows $winNo Home Single Language" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "[3] Windows Pro" -ForegroundColor White
-    Write-Host "    Windows 11 Pro" -ForegroundColor DarkGray
+    Write-Host "    Windows $winNo Pro" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "[4] Gỡ License Windows FPP/Retail" -ForegroundColor White
     Write-Host "    Dùng khi cần chuyển key hợp lệ sang máy mới" -ForegroundColor DarkGray
@@ -593,6 +647,12 @@ do {
     Write-Host "Chuyển đổi thành:   Windows $($selected.Name)" -ForegroundColor Green
     Write-Host ""
 
+    $cur = Show-KLCurrent
+    if ($cur.Active) {
+        Write-Host "⚠ Bản quyền Windows $($cur.Edition) đang có không dùng được cho $($selected.Name)." -ForegroundColor Red
+        Write-Host "  Chuyển xong cần key Windows $($selected.Name) riêng để kích hoạt." -ForegroundColor Yellow
+        Write-Host ""
+    }
     $confirm = Read-Host "Xác nhận chuyển đổi? (Y/N)"
     if ($confirm -notmatch '^[Yy]') {
         Write-Host "Đã hủy thao tác." -ForegroundColor Yellow

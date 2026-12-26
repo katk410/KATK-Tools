@@ -9,15 +9,11 @@ Clear-Host
 Show-KATKHeader "KATK SETUP APP"
 
 $tempDir = "C:\KATK-Tools"
-$taskName = "KATK_Cleanup"
-$taskCommand = "cmd.exe /c rmdir /s /q C:\KATK-Tools"
-
-schtasks /delete /tn $taskName /f 2>$null | Out-Null
-schtasks /create /tn $taskName /tr "$taskCommand" /sc onstart /ru SYSTEM /rl HIGHEST /f | Out-Null
+Register-KATKCleanup
 
 if (Test-Path $tempDir) {
 
-    Get-ChildItem -LiteralPath $tempDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'Logs' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $tempDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'Logs', 'Driver Tools' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $softwareList = @(

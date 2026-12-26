@@ -7,7 +7,7 @@ $global:KATK_NextLabel = $null
 
 $global:KATK_BaseUrl = "https://raw.githubusercontent.com/katk410/KATK-Tools/$global:KATK_Branch"
 
-$global:KATK_Version = "3.4.1"
+$global:KATK_Version = "3.5"
 
 try { Invoke-Expression ((Invoke-RestMethod -Uri "$global:KATK_BaseUrl/core/UI.ps1" -UseBasicParsing -ErrorAction Stop).TrimStart([char]0xFEFF)) }
 catch { Write-Host "❌ Không tải được giao diện KATK: $($_.Exception.Message)" -ForegroundColor Red; return }
@@ -24,6 +24,7 @@ $KATK_Modules = [ordered]@{
     '5' = @{ Name = "KATK Windows Configuration";   Desc = "Tối ưu hóa hệ thống Windows";                              Path = "modules/WindowsConfiguration/WindowsConfiguration.ps1" }
     '6' = @{ Name = "KATK Office Tools";            Desc = "Tools Uninstall và Install Office";                        Path = "modules/OfficeTools/OfficeTools.ps1" }
     '7' = @{ Name = "KATK Printer (Beta)";          Desc = "Cài driver, chia sẻ máy in qua mạng LAN / Wi-Fi, sửa lỗi máy in"; Path = "modules/Printer/Printer.ps1" }
+    '8' = @{ Name = "KATK Driver";                  Desc = "Cài driver còn thiếu, sửa driver lỗi, quét phần cứng, sao lưu driver"; Path = "modules/Driver/Driver.ps1" }
 }
 
 function Invoke-KATKModule {
@@ -69,10 +70,12 @@ function Show-KATKMenu {
     Write-Host "LỰA CHỌN CÔNG CỤ:" -ForegroundColor Yellow
     Write-Host "────────────────────────────────────────" -ForegroundColor DarkGray
 
+    $roomy = $true
+    try { $roomy = $Host.UI.RawUI.WindowSize.Height -ge 42 } catch { }
     foreach ($key in $KATK_Modules.Keys) {
         Write-Host "[$key] $($KATK_Modules[$key].Name)" -ForegroundColor White
         Write-Host "    $($KATK_Modules[$key].Desc)" -ForegroundColor DarkGray
-        Write-Host ""
+        if ($roomy) { Write-Host "" }
     }
 
     Write-Host "[B] Báo Lỗi" -ForegroundColor Cyan

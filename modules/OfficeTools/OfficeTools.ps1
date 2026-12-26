@@ -11,10 +11,7 @@ $global:tempDir = "C:\KATK-Tools"
 if (-not (Test-Path $global:tempDir)) {
     New-Item -ItemType Directory -Path $global:tempDir -Force | Out-Null
 }
-$taskName = "KATK_Cleanup"
-$taskCommand = "cmd.exe /c rmdir /s /q C:\KATK-Tools"
-schtasks /delete /tn $taskName /f 2>$null | Out-Null
-schtasks /create /tn $taskName /tr "$taskCommand" /sc onstart /ru SYSTEM /rl HIGHEST /f | Out-Null
+Register-KATKCleanup
 
 if (-not $global:KATK_BaseUrl) { $global:KATK_BaseUrl = "https://raw.githubusercontent.com/katk410/KATK-Tools/stable" }
 $officeBase = "$global:KATK_BaseUrl/modules/OfficeTools"

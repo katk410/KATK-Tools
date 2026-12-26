@@ -84,13 +84,7 @@ function Send-LogToGoogleSheet {
 
 function Schedule-RemoveTempFolder {
     param([string]$FolderPath)
-    try {
-        $taskName = "RemoveKATKTools"
-        schtasks /delete /tn $taskName /f 2>$null | Out-Null
-        $command = "cmd.exe /c rmdir /s /q `"$FolderPath`""
-        schtasks /create /tn $taskName /tr "$command" /sc onstart /ru SYSTEM /rl HIGHEST /f | Out-Null
-    } catch {
-    }
+    Register-KATKCleanup
 }
 
 function Invoke-InstallSoftware {
@@ -155,24 +149,9 @@ function Invoke-DisableBitLocker {
             }
 
         if (-not $bitlockerVolumes) {
-            Write-Host " ⚡ Đang kiểm tra nhanh qua Manage-BDE..." -ForegroundColor Cyan
-            try {
-                $bdeStatus = & manage-bde -status 2>$null
-                if ($bdeStatus -match "Protection Status:.*On") {
-                    Write-Host " 📌 Phát hiện BitLocker đang bật qua Manage-BDE" -ForegroundColor Yellow
-                    $bitlockerVolumes = @(
-                        [PSCustomObject]@{
-                            MountPoint = "C:"
-                            VolumeStatus = "FullyEncrypted"
-                            ProtectionStatus = "On"
-                            EncryptionMethod = "Unknown"
-                        }
-                    )
-                }
-            }
-            catch {
-                Write-Host " ⚠️ Không thể kiểm tra BitLocker qua Manage-BDE" -ForegroundColor Yellow
-            }
+            $bitlockerVolumes = @(Get-CimInstance -Namespace 'root\CIMV2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction SilentlyContinue |
+                Where-Object { $_.DriveLetter -and ($_.ProtectionStatus -eq 1 -or $_.ConversionStatus -in 1, 2, 4) } |
+                ForEach-Object { [PSCustomObject]@{ MountPoint = $_.DriveLetter; VolumeStatus = "Encrypted"; ProtectionStatus = $(if ($_.ProtectionStatus -eq 1) { "On" } else { "Off" }) } })
         }
 
         if (-not $bitlockerVolumes) {
@@ -182,6 +161,7 @@ function Invoke-DisableBitLocker {
         }
 
         $foundEncryptedVolume = $false
+        $stopped = 0
 
         foreach ($volume in $bitlockerVolumes) {
             $foundEncryptedVolume = $true
@@ -192,16 +172,8 @@ function Invoke-DisableBitLocker {
             Write-Host "`n 🔄 Đang tắt BitLocker cho ổ $($volume.MountPoint)..." -ForegroundColor Yellow
 
             try {
-                $disableParams = @{
-                    MountPoint = $volume.MountPoint
-                    ErrorAction = "Stop"
-                }
-                try {
-                    $disableParams["DisableHardwareEncryption"] = $true
-                } catch {
-                }
-
-                Disable-BitLocker @disableParams
+                Disable-BitLocker -MountPoint $volume.MountPoint -ErrorAction Stop | Out-Null
+                $stopped++
 
                 Write-Host "   🚀 Đã bắt đầu quá trình giải mã nền!" -ForegroundColor Green
                 Write-Host "   💡 Tiến trình sẽ tiếp tục chạy ngầm" -ForegroundColor Cyan
@@ -212,7 +184,9 @@ function Invoke-DisableBitLocker {
             catch {
                 Write-Host "   ⚠️ Thử phương pháp thay thế..." -ForegroundColor Yellow
                 try {
-                    & manage-bde -off $volume.MountPoint
+                    $off = & manage-bde -off $volume.MountPoint 2>&1
+                    if ($LASTEXITCODE -ne 0) { throw ("$($off | Select-Object -Last 1)".Trim()) }
+                    $stopped++
                     Write-Host "   ✅ Đã bắt đầu quá trình giải mã với Manage-BDE" -ForegroundColor Green
                     Write-Host "   📊 Kiểm tra tiến trình: manage-bde -status $($volume.MountPoint)" -ForegroundColor Gray
                 }
@@ -224,7 +198,7 @@ function Invoke-DisableBitLocker {
             Write-Host ""
         }
 
-        if ($foundEncryptedVolume) {
+        if ($foundEncryptedVolume -and $stopped -gt 0) {
             Write-Host " 🎉 ĐÃ BẮT ĐẦU QUÁ TRÌNH TẮT BITLOCKER!" -ForegroundColor Green
             Write-Host " 📋 Quá trình giải mã sẽ tiếp tục trong nền" -ForegroundColor Gray
             Write-Host " 💡 Kiểm tra tiến trình sau: manage-bde -status" -ForegroundColor Cyan
@@ -494,7 +468,13 @@ assign letter=$targetLetter
 exit
 "@
 
-        $diskpartScript | diskpart | Out-Null
+        $dpFile = Join-Path "$env:SystemRoot\Temp" "katk-chia-o-$PID.txt"
+        try {
+            Set-Content -LiteralPath $dpFile -Value $diskpartScript -Encoding Ascii -ErrorAction Stop
+            $dpOut = @(diskpart /s $dpFile)
+            if ($LASTEXITCODE -ne 0) { Write-KATKLog ("diskpart chia ổ mã ${LASTEXITCODE}: " + (($dpOut | Where-Object { "$_".Trim() } | Select-Object -Last 2) -join " ")) }
+        }
+        finally { Remove-Item -LiteralPath $dpFile -Force -ErrorAction SilentlyContinue }
 
         if (-not (Get-Partition -DriveLetter $targetLetter -ErrorAction SilentlyContinue)) {
             $cDisk = (Get-Partition -DriveLetter C -ErrorAction SilentlyContinue).DiskNumber

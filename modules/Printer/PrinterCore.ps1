@@ -1241,6 +1241,7 @@ function global:Get-KPAttachedPrinters {
     $out = @()
     foreach ($d in @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { @($_.HardwareID) -match '^(USBPRINT|LPTENUM)\\' })) {
         $ids = @($d.HardwareID | Where-Object { $_ })
+        if ($ids -match '^LPTENUM\\MicrosoftRawPort') { continue }
         $name = if ($d.Name) { $d.Name } else { ($ids[0] -replace '^(USBPRINT|LPTENUM)\\', '') }
         $ok = $d.ConfigManagerErrorCode -eq 0 -and $d.PNPClass -eq 'Printer'
         $out += [pscustomobject]@{ Name = $name; DeviceId = $d.DeviceID; HwIds = $ids; HasDriver = $ok; Error = [int]$d.ConfigManagerErrorCode }
